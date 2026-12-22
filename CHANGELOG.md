@@ -2,6 +2,11 @@
 
 All notable changes are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-22
+
+### Added
+- WaveDrom timing diagrams: ` ```wavedrom `, ` ```wavejson ` and ` ```wave ` code blocks are rendered offline as SVG, with full-screen zoom/export and the source shown when the input is invalid. WaveJSON is parsed with JSON5 instead of executing JavaScript from the document.
+
 ## [0.10.0] - 2026-11-23
 
 ### Changed

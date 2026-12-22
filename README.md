@@ -86,7 +86,7 @@ The preview keeps the block under your cursor in view, using source-line markers
   <img alt="Preview of a handbook with a Mermaid flowchart" src="docs/media/render-light.png">
 </picture>
 
-Mermaid diagrams, KaTeX math and syntax highlighting for 190 languages are built into the binary, so nothing is fetched from the network.
+Mermaid and WaveDrom diagrams, KaTeX math and syntax highlighting for 190 languages are built into the binary, so nothing is fetched from the network. WaveDrom blocks (` ```wavedrom `, ` ```wavejson ` or ` ```wave `) are parsed as JSON5 without running JavaScript from the document.
 
 PlantUML blocks (` ```plantuml ` or ` ```puml `) are drawn with your local `plantuml` command when it is installed. To use a PlantUML server instead, set `plantuml_server`; diagram sources are sent to that server only when you set it.
 
@@ -169,7 +169,7 @@ Open the table of contents with `t` and search with `/` or Ctrl+F. The current s
 `:MdPreviewExport pdf` writes a PDF next to your file that looks exactly like the preview: diagrams, math, callouts and highlighted code included. It prints the preview with the Chrome, Edge, Brave or Chromium already on your machine, in the background, with paper size, margins, font, a table of contents and numbered headings from your settings. DOCX, HTML and EPUB go through pandoc. Unsaved edits are included.
 
 > [!NOTE]
-> Without one of those browsers, PDFs are made with Typst instead (`:checkhealth md_preview` tells you which one is used). Typst output supports custom templates, but does not render Mermaid diagrams, math or callouts.
+> Without one of those browsers, PDFs are made with Typst instead (`:checkhealth md_preview` tells you which one is used). Typst output supports custom templates, but does not render Mermaid/WaveDrom diagrams, math or callouts.
 
 ## Recipes
 

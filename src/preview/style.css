@@ -167,6 +167,22 @@ body.print-slides #content{max-width:none;margin:0;padding:0}
 .mermaid-block .mermaid-error{padding:.6rem 1rem;font-size:.85rem;color:var(--err-fg);
   background:var(--err-bg);border:1px solid var(--err-border);border-radius:6px;margin:.5rem}
 .mermaid-block :where(.error,.error-icon,.error-text,.errorText){display:none !important}
+/* wavedrom: 既定スキンは白地想定なので、ダークテーマでも白い台紙に載せる */
+.wavedrom-block{position:relative;margin:1em 0;border:1px solid var(--stroke);
+  border-radius:10px;background:var(--panel);overflow:hidden;min-height:60px}
+.wavedrom-block .wavedrom-wrap{padding:1rem;display:flex;justify-content:center;overflow:auto}
+.wavedrom-block.wavedrom-rendered:not(.wavedrom-errored) .wavedrom-wrap{background:#fff;border-radius:8px}
+.wavedrom-block .wavedrom-wrap svg{max-width:100%;height:auto}
+.wavedrom-block .wavedrom-expand-btn{position:absolute;top:8px;right:8px;z-index:2;
+  width:32px;height:32px;display:flex;align-items:center;justify-content:center;
+  background:var(--panel);border:1px solid var(--stroke);border-radius:6px;
+  cursor:pointer;opacity:0;transition:opacity .2s;color:var(--fg-muted)}
+.wavedrom-block:hover .wavedrom-expand-btn{opacity:1}
+.wavedrom-block .wavedrom-expand-btn:hover{color:var(--fg);background:rgba(127,127,127,.1)}
+.wavedrom-block.wavedrom-errored .wavedrom-wrap{display:block;padding:0;background:transparent}
+.wavedrom-block .wavedrom-source{margin:0;border:0;border-radius:0}
+.wavedrom-block .wavedrom-error{padding:.6rem 1rem;font-size:.85rem;color:var(--err-fg);
+  background:var(--err-bg);border-top:1px solid var(--err-border)}
 /* overlay */
 #overlay{display:none;position:fixed;inset:0;z-index:100;background:var(--bg);flex-direction:column}
 #overlay.active{display:flex}
@@ -325,12 +341,12 @@ body.print-preview #content{width:210mm;max-width:100%;min-height:297mm;padding:
   background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(297mm - 1px),#f85149 calc(297mm - 1px),#f85149 297mm)}
 body.print-preview #toc{display:none}
 @media print{
-  header,#toc,#searchBar,#slides,#overlay,#fm-panel,.copy-btn,.mermaid-expand-btn,.anchor-link,#fn-pop{display:none!important}
+  header,#toc,#searchBar,#slides,#overlay,#fm-panel,.copy-btn,.mermaid-expand-btn,.wavedrom-expand-btn,.anchor-link,#fn-pop{display:none!important}
   .cursor-block{outline:none!important}
   html,body{background:#fff!important;height:auto}
   #content{max-width:none!important;width:auto!important;margin:0!important;padding:0!important;
     box-shadow:none!important;background:none!important;animation:none}
-  :is(#content,#slideBody) pre,:is(#content,#slideBody) table,:is(#content,#slideBody) .mermaid-block,:is(#content,#slideBody) .plantuml-block,:is(#content,#slideBody) img,:is(#content,#slideBody) blockquote{break-inside:avoid}
+  :is(#content,#slideBody) pre,:is(#content,#slideBody) table,:is(#content,#slideBody) .mermaid-block,:is(#content,#slideBody) .plantuml-block,:is(#content,#slideBody) .wavedrom-block,:is(#content,#slideBody) img,:is(#content,#slideBody) blockquote{break-inside:avoid}
   :is(#content,#slideBody) h1,:is(#content,#slideBody) h2,:is(#content,#slideBody) h3{break-after:avoid}
   .print-toc{display:block;break-after:page}
   .print-toc a{display:block;color:inherit;text-decoration:none;padding:.15em 0}

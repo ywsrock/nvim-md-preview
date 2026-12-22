@@ -20,6 +20,7 @@ test("renders Markdown, Mermaid, math, callouts and code", async ({ page }) => {
   const content = page.locator("#content");
   await expect(content.locator("h1")).toHaveText(/Handbook/);
   await expect(content.locator(".mermaid-svg-wrap svg")).toBeVisible();
+  await expect(content.locator(".wavedrom-block .wavedrom-wrap svg")).toBeVisible();
   await expect(content.locator(".katex").first()).toBeVisible();
   await expect(content.locator("table td").first()).toHaveText("alpha");
   await expect(content.locator("code.hljs.language-rust")).toBeVisible();
@@ -254,6 +255,17 @@ test("renders PlantUML with plantuml from PATH", async ({ page }) => {
   await expect(img).toBeVisible({ timeout: 30_000 });
   expect(await img.evaluate((el) => el.naturalWidth)).toBeGreaterThan(50);
   expect(decodeURIComponent(await img.getAttribute("src") ?? "")).toContain("Alice");
+});
+
+test("shows the source and an error for invalid WaveJSON", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  pv.send(":call append(line('$'), ['\\`\\`\\`wavedrom', '{ signal: [ invalid', '\\`\\`\\`'])<CR>");
+  const block = page.locator("#content .wavedrom-block.wavedrom-errored");
+  await expect(block.locator(".wavedrom-source")).toHaveText(/invalid/);
+  await expect(block.locator(".wavedrom-error")).toBeVisible();
+  await expect(block.locator("svg")).toHaveCount(0);
 });
 
 test("opens its own server and refuses a URL meant for another preview", async ({ page }) => {

@@ -21,8 +21,9 @@ CONTENTS                                                *md-preview-contents*
 
 nvim-md-preview renders the current Markdown buffer in your browser and keeps
 it in sync as you type. A single Rust binary converts Markdown to HTML and
-serves the page on 127.0.0.1; Mermaid, KaTeX, highlight.js and fonts are
-embedded, so it works offline and needs no Node.js.
+serves the page on 127.0.0.1; Mermaid, WaveDrom, KaTeX, highlight.js and fonts
+are embedded, so it works offline and needs no Node.js. WaveDrom blocks are
+parsed as JSON5 without running JavaScript from the document.
 
 The preview scrolls with the cursor block by block. Clicking a paragraph in
 the preview moves the cursor to that line, and clicking a local `.md` link or

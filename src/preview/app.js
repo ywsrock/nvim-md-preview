@@ -23,6 +23,8 @@ const EXPAND_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none">
 // ── State ─────────────────────────────────────────────────────
 let currentTheme = 'dark';
 let mermaidCounter = 0;
+let wavedromCounter = 0;
+let wavedromBlockSeq = 0;
 const lastGoodSvg = {};
 let ovSvgSource = '';
 let ovBaseW = 0, ovBaseH = 0, ovZoom = 1, ovFitMode = 'width';
@@ -116,6 +118,42 @@ async function renderAllPlantuml() {
   }
 }
 
+// ── WaveDrom ──────────────────────────────────────────────────
+// WaveJSON は JSON5 としてだけ解析する。WaveDrom の evaSource は new Function で
+// 文書中のコードを実行してしまうため使わない（安全のため）
+function renderWavedromBlock(block) {
+  const source = decodeURIComponent(block.dataset.wavedromSource || '');
+  const wrap = block.querySelector('.wavedrom-wrap');
+  if (!wrap) return;
+  try {
+    if (!window.wavedrom || !window.JSON5) throw new Error('WaveDrom library is not loaded');
+    const obj = window.JSON5.parse(source);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('WaveJSON must be an object');
+    if (obj.signal && !Array.isArray(obj.signal)) throw new Error('"signal" must be an array');
+    if (!obj.signal && !obj.assign && !obj.reg) throw new Error('Missing "signal", "assign" or "reg"');
+    const holder = document.createElement('div');
+    window.wavedrom.renderWaveElement(wavedromCounter++, obj, holder, window.wavedrom.waveSkin);
+    const svg = holder.querySelector('svg');
+    if (!svg) throw new Error('Invalid WaveJSON');
+    wrap.replaceChildren(svg);
+    block.classList.add('wavedrom-rendered');
+    block.classList.remove('wavedrom-errored');
+    block.querySelector('.wavedrom-error')?.remove();
+  } catch (e) {
+    block.classList.remove('wavedrom-rendered');
+    block.classList.add('wavedrom-errored');
+    wrap.innerHTML = '<pre class="wavedrom-source"></pre><div class="wavedrom-error"></div>';
+    wrap.querySelector('.wavedrom-source').textContent = source;
+    wrap.querySelector('.wavedrom-error').textContent = String(e?.message || e || 'Invalid WaveJSON');
+  }
+}
+
+function renderAllWavedrom() {
+  for (const b of contentEl.querySelectorAll('.wavedrom-block[data-wavedrom-source]:not(.wavedrom-rendered)')) {
+    renderWavedromBlock(b);
+  }
+}
+
 // ── Code: syntax highlight + lang badge + copy button ────────
 function attachCodeFeatures(root) {
   root.querySelectorAll('.code-wrap').forEach(wrap => {
@@ -201,9 +239,22 @@ async function renderContent(html) {
     code.closest('pre').replaceWith(block);
   });
 
+  // ```wavedrom / ```wavejson / ```wave → wavedrom-block に変換
+  tmp.querySelectorAll('code.language-wavedrom, code.language-wavejson, code.language-wave').forEach(code => {
+    const source = encodeURIComponent(code.textContent || '');
+    const id = 'wd-' + hashStr(source) + '-' + (++wavedromBlockSeq);
+    const block = document.createElement('div');
+    block.className = 'wavedrom-block'; block.id = id;
+    block.dataset.wavedromSource = source;
+    block.innerHTML =
+      `<button class="wavedrom-expand-btn" data-expand="${id}" title="Full screen">${EXPAND_SVG}</button>` +
+      `<div class="wavedrom-wrap"><p style="color:var(--fg-muted);font-size:.85rem">Rendering…</p></div>`;
+    code.closest('pre').replaceWith(block);
+  });
+
   // コードブロックに code-wrap + lang badge を付ける
   // pulldown-cmark は <pre><code class="language-rust"> の形式で出力する
-  tmp.querySelectorAll('pre:not(.mermaid-block pre):not(.plantuml-block pre)').forEach(pre => {
+  tmp.querySelectorAll('pre:not(.mermaid-block pre):not(.plantuml-block pre):not(.wavedrom-block pre)').forEach(pre => {
     if (pre.closest('.code-wrap')) return;
     const code = pre.querySelector('code');
     // "language-rust" → "rust" を抽出
@@ -231,6 +282,7 @@ async function renderContent(html) {
   for (const el of Array.from(tmp.children)) {
     el.dataset.key = el.classList.contains('mermaid-block') ? 'mmd:' + el.dataset.mermaidSource
       : el.classList.contains('plantuml-block') ? 'puml:' + el.dataset.plantumlSource
+      : el.classList.contains('wavedrom-block') ? 'wave:' + el.dataset.wavedromSource
       : hashStr(el.outerHTML);
   }
 
@@ -246,6 +298,7 @@ async function renderContent(html) {
   if (!searchBar.hidden && searchInput.value) runSearch();
   await renderAllMermaid();
   await renderAllPlantuml();
+  renderAllWavedrom();
   positionDiffMarkers();
   if (pendingScroll) { scrollToLine(pendingScroll.line, pendingScroll.total, pendingScroll.sync); pendingScroll = null; }
   else highlightCursor();
@@ -384,7 +437,7 @@ contentEl.addEventListener('click', e => {
   if (!btn) return;
   const block = document.getElementById(btn.dataset.expand);
   if (!block) return;
-  const wrap = block.querySelector('.mermaid-svg-wrap');
+  const wrap = block.querySelector('.mermaid-svg-wrap, .wavedrom-wrap');
   if (!wrap) return;
   // SVG HTML 文字列を openOverlay に渡す（mdkite 方式）
   const svgHtml = wrap.innerHTML;
@@ -649,7 +702,7 @@ function scrollToLine(line, total, sync = true) {
 contentEl.classList.add('click-sync');
 contentEl.addEventListener('click', e => {
   // リンク・ボタン・図の操作、テキスト選択中はジャンプしない
-  if (e.target.closest('a,button,input,details,summary,.mermaid-block,.copy-btn')) return;
+  if (e.target.closest('a,button,input,details,summary,.mermaid-block,.wavedrom-block,.copy-btn')) return;
   if (String(window.getSelection?.() || '').length) return;
   const y = e.clientY + window.scrollY;
   let best = null;
@@ -1126,7 +1179,7 @@ function alignBlocks(oldTexts, newTexts) {
   while (j < m) ops.push({ type: 'ins', n: j++ });
   return ops;
 }
-const RICH = '.code-wrap,.mermaid-block,.plantuml-block,table,.math-display,pre';
+const RICH = '.code-wrap,.mermaid-block,.plantuml-block,.wavedrom-block,table,.math-display,pre';
 const isRich = el => el.matches(RICH) || !!el.querySelector(RICH);
 const blockText = el => el.textContent.replace(/\s+/g, ' ').trim();
 

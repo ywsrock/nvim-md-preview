@@ -7,6 +7,8 @@ fn main() {
         "src/embedded_lib/hljs-dark.min.css.gz",
         "src/embedded_lib/hljs-light.min.css.gz",
         "src/embedded_lib/mermaid.min.js.gz",
+        "src/embedded_lib/wavedrom.min.js.gz",
+        "src/embedded_lib/json5.min.js.gz",
         "src/embedded_lib/katex.min.js.gz",
         "src/embedded_lib/katex.min.css.gz",
         "src/embedded_lib/auto-render.min.js.gz",

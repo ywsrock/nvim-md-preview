@@ -86,7 +86,7 @@ use { "ywsrock/nvim-md-preview", run = ":MdPreviewInstall" }
   <img alt="Mermaid のフローチャートを含むハンドブックのプレビュー" src="docs/media/render-light.png">
 </picture>
 
-Mermaid の図、KaTeX の数式、190 言語のシンタックスハイライトをバイナリに内蔵しているので、ネットワークから何も取得しません。
+Mermaid と WaveDrom の図、KaTeX の数式、190 言語のシンタックスハイライトをバイナリに内蔵しているので、ネットワークから何も取得しません。WaveDrom のブロック（` ```wavedrom `・` ```wavejson `・` ```wave `）は、文書中の JavaScript を実行せず JSON5 として解析します。
 
 PlantUML のブロック（` ```plantuml ` か ` ```puml `）は、ローカルに `plantuml` コマンドがあればそれで描きます。PlantUML サーバーで描きたい場合は `plantuml_server` を設定します。図のソースがサーバーに送られるのは、これを設定したときだけです。
 
@@ -169,7 +169,7 @@ Markdown・vimwiki・Quarto・R Markdown・MDX のファイルは文書として
 `:MdPreviewExport pdf` で、**プレビューと同じ見た目の PDF**（図・数式・callout・色付きのコードを含む）をファイルの隣に書き出します。PC に入っている Chrome・Edge・Brave・Chromium のいずれかで、画面を出さずにプレビューを印刷します。用紙サイズ・余白・フォント・目次・見出し番号は設定に従います。DOCX・HTML・EPUB は pandoc で出力します。未保存の編集も含まれます。
 
 > [!NOTE]
-> これらのブラウザが無い場合は、Typst で PDF を作ります（どちらを使うかは `:checkhealth md_preview` で分かります）。Typst の出力は独自のテンプレートに対応しますが、Mermaid の図・数式・callout は描画されません。
+> これらのブラウザが無い場合は、Typst で PDF を作ります（どちらを使うかは `:checkhealth md_preview` で分かります）。Typst の出力は独自のテンプレートに対応しますが、Mermaid/WaveDrom の図・数式・callout は描画されません。
 
 ## レシピ
 

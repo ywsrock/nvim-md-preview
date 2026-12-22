@@ -23,6 +23,13 @@ flowchart LR
   A --> B
 \`\`\`
 
+\`\`\`wavedrom
+{ signal: [
+  { name: "clk", wave: "p....." },
+  { name: "data", wave: "x.345x" }
+] }
+\`\`\`
+
 ## Math
 
 Inline $e^{i\\pi} + 1 = 0$ and a table:
