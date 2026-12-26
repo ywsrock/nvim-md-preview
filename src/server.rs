@@ -3,7 +3,7 @@
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        DefaultBodyLimit, State,
     },
     response::IntoResponse,
     routing::{get, post},
@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 use crate::access::access_guard;
 use crate::assets::*;
+use crate::diagrams::{diagrams_page, diagrams_result, MAX_BODY};
 use crate::export::export_handler;
 use crate::page::*;
 use crate::plantuml::plantuml_handler;
@@ -34,6 +35,9 @@ pub async fn start_server(host: &str, port: u16, state: Arc<AppState>) {
         .route("/plantuml", post(plantuml_handler))
         .route("/app.css", get(|| async { static_text("text/css; charset=utf-8", APP_CSS) }))
         .route("/app.js", get(|| async { static_text("application/javascript; charset=utf-8", APP_JS) }))
+        .route("/wavedrom.js", get(|| async { static_text("application/javascript; charset=utf-8", WAVEDROM_RENDER_JS) }))
+        .route("/diagrams.js", get(|| async { static_text("application/javascript; charset=utf-8", DIAGRAMS_JS) }))
+        .route("/diagrams", get(diagrams_page).post(diagrams_result).layer(DefaultBodyLimit::max(MAX_BODY)))
         .route("/settings", get(settings_handler))
         .route("/print", get(print_page))
         .route("/custom.css", get(custom_css_handler))

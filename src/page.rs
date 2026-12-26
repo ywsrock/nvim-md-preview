@@ -12,6 +12,8 @@ use crate::state::AppState;
 pub(crate) const PREVIEW_HTML: &str = include_str!("preview/index.html");
 pub(crate) const APP_CSS: &str = include_str!("preview/style.css");
 pub(crate) const APP_JS: &str = include_str!("preview/app.js");
+pub(crate) const WAVEDROM_RENDER_JS: &str = include_str!("preview/wavedrom.js");
+pub(crate) const DIAGRAMS_JS: &str = include_str!("preview/diagrams.js");
 
 /// /app.css・/app.js を返す（バイナリを更新したら必ず新しいものを読ませるため、キャッシュさせない）
 pub(crate) fn static_text(content_type: &'static str, body: &'static str) -> Response {

@@ -1,5 +1,6 @@
 mod access;
 mod assets;
+mod diagrams;
 mod export;
 mod markdown;
 mod page;
@@ -342,7 +343,8 @@ async fn main() {
     let instance = std::env::var("MD_PREVIEW_INSTANCE").ok().filter(|s| !s.is_empty());
     let access = server::Access { lan, token, instance };
 
-    let (tx, _rx) = broadcast::channel::<String>(16);
+    // 受信側は残さない（つながっているブラウザの数を receiver_count で数えるため）
+    let (tx, _) = broadcast::channel::<String>(16);
     let (nvim_tx, nvim_rx) = mpsc::unbounded_channel::<NvimNotify>();
     let state = Arc::new(AppState::new(tx, nvim_tx, access));
 

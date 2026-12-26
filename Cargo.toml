@@ -29,6 +29,10 @@ bytes = "1"
 # PlantUML サーバーの URL に使う圧縮（deflate）
 miniz_oxide = "0.8"
 
+# 出力に入れる図（/diagrams）: PNG の受け渡しと、推測できない ID（どちらも axum が既に使っている）
+base64 = "0.22"
+getrandom = "0.2"
+
 [profile.release]
 opt-level = "z"      # サイズ最優先（"s" より小さい）
 lto = "fat"          # リンク時最適化（最大限）

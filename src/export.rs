@@ -7,6 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 use std::{path::{Path, PathBuf}, sync::Arc};
+use crate::diagrams::{self, Target};
 use crate::state::{AppState, ExportOptions};
 
 /// /export?format=pdf|slides|docx|html|epub|markdown — エクスポートハンドラ
@@ -85,12 +86,23 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
     let work = std::env::temp_dir().join(format!("nvim-md-preview-{}-{}", std::process::id(), unique_id()));
     tokio::fs::create_dir_all(&work).await
         .map_err(|e| format!("{}: {}", "Failed to create a temporary directory", e))?;
-    let md_tmp = work.join("input.md");
-    tokio::fs::write(&md_tmp, &content).await
-        .map_err(|e| format!("{}: {}", "Failed to create a temporary file", e))?;
 
     let browser = state.browser_path.read().await.clone();
     let pdf_engine = state.export_opts.read().await.pdf_engine.clone();
+    // プレビューをそのまま印刷する形式には図が入っている。pandoc と Typst には画像にして渡す
+    let printed = format == "slides" || (ext == "pdf" && pdf_engine == "browser" && browser.is_some());
+    let target = match ext {
+        "pdf" => Target::Typst(typst_paths(base_dir.as_deref(), &work).map_or(String::new(), |p| format!("/{}", p.work))),
+        "html" => Target::PandocInline,
+        "epub" => Target::PandocFileWithWidth,
+        _ => Target::PandocFile,
+    };
+    let embedded = if printed { None } else { diagrams::embed(state, &work, &content, target).await };
+    let has_diagrams = embedded.is_some();
+    let md_tmp = work.join("input.md");
+    tokio::fs::write(&md_tmp, embedded.as_ref().unwrap_or(&content)).await
+        .map_err(|e| format!("{}: {}", "Failed to create a temporary file", e))?;
+
     let token = state.access.token.clone();
     let port = state.port.load(std::sync::atomic::Ordering::Relaxed);
     let result = if format == "slides" {
@@ -107,7 +119,7 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
         let typst_bin = typst.map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "typst".to_string());
         let opts = state.export_opts.read().await.clone();
         let packages = state.typst_packages.read().await.clone();
-        convert_with_typst(&typst_bin, &work, base_dir.as_deref(), &opts, packages.as_deref()).await
+        convert_with_typst(&typst_bin, &work, base_dir.as_deref(), &opts, packages.as_deref(), has_diagrams).await
     } else {
         let pandoc = state.pandoc_path.read().await.clone();
         let pandoc_bin = pandoc.map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "pandoc".to_string());
@@ -115,7 +127,11 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
         convert_with_pandoc(&pandoc_bin, &work, ext, base_dir.as_ref(), &opts).await
     };
 
-    let _ = tokio::fs::remove_dir_all(&work).await;
+    // 止めた直後のブラウザがまだ書き込んでいると、削除に失敗することがある
+    for _ in 0..10 {
+        if tokio::fs::remove_dir_all(&work).await.is_ok() || !work.exists() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     result.map(|data| (data, filename))
 }
 
@@ -179,6 +195,19 @@ pub(crate) async fn convert_with_pandoc(
         .map_err(|_| "Failed to read the converted file.".to_string())
 }
 
+/// Chromium 系ブラウザを画面なしで起動するコマンド（URL などは呼び出し側で足す）
+pub(crate) fn headless_browser(browser: &Path, work: &Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(browser);
+    cmd.arg("--headless")
+        .arg("--disable-gpu")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-extensions")
+        .arg(format!("--user-data-dir={}", work.join("browser-profile").display()))
+        .kill_on_drop(true);
+    cmd
+}
+
 /// Chromium 系ブラウザを画面なしで起動し、/print を PDF に書き出す
 /// ふだん使っているブラウザに影響しないよう、一時ディレクトリのプロフィールで起動する
 /// query: /print に付ける問い合わせ（"slides=1" ならスライドを 1 枚 1 ページで印刷する）
@@ -193,14 +222,8 @@ pub(crate) async fn print_with_browser(browser: &Path, port: u16, token: Option<
         format!("http://127.0.0.1:{}/print?{}", port, params.join("&"))
     };
     let run = |no_sandbox: bool| {
-        let mut cmd = tokio::process::Command::new(browser);
-        cmd.arg("--headless")
-            .arg("--disable-gpu")
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-extensions")
-            .arg(format!("--user-data-dir={}", work.join("browser-profile").display()))
-            .arg("--no-pdf-header-footer")
+        let mut cmd = headless_browser(browser, work);
+        cmd.arg("--no-pdf-header-footer")
             .arg("--print-to-pdf-no-header")
             // Mermaid や数式の描画が終わるまで待ってから印刷する
             .arg("--virtual-time-budget=20000")
@@ -208,7 +231,7 @@ pub(crate) async fn print_with_browser(browser: &Path, port: u16, token: Option<
         if no_sandbox {
             cmd.arg("--no-sandbox");
         }
-        cmd.arg(&url).kill_on_drop(true);
+        cmd.arg(&url);
         cmd
     };
 
@@ -258,8 +281,24 @@ pub(crate) fn split_root(path: &Path) -> Option<(PathBuf, String)> {
     Some((root, rel.join("/")))
 }
 
+/// Typst の --root と、そこからの相対パス
+struct TypstPaths {
+    root: PathBuf,
+    base: String,
+    work: String,
+}
+
+/// 文書の画像を読むための root。文書と作業ディレクトリが同じ根（ドライブ）に無ければ None で、
+/// そのときの root は Typst の既定（作業ディレクトリ）になる
+fn typst_paths(base_dir: Option<&Path>, work: &Path) -> Option<TypstPaths> {
+    let (root, base) = split_root(base_dir?)?;
+    let (work_root, work) = split_root(work)?;
+    (root == work_root).then_some(TypstPaths { root, base, work })
+}
+
 /// PDF 用の Typst ソースを組み立てる
-pub(crate) fn build_typst_source(opts: &ExportOptions, image_prefix: Option<&str>) -> String {
+/// has_diagrams: 作業ディレクトリに置いた図を、root からの絶対パスで参照している
+pub(crate) fn build_typst_source(opts: &ExportOptions, image_prefix: Option<&str>, has_diagrams: bool) -> String {
     let font = if opts.font.is_empty() {
         r#"("Noto Serif CJK JP", "Noto Serif", "Georgia")"#.to_string()
     } else {
@@ -272,6 +311,8 @@ pub(crate) fn build_typst_source(opts: &ExportOptions, image_prefix: Option<&str
             r#", scope: (image: (path, alt: none) => image(if path.starts-with("/") or path.contains("://") {{ path }} else {{ {} + path }}, alt: alt))"#,
             typst_str(&format!("/{}/", prefix.trim_matches('/')))
         ),
+        // 関数を渡さないと、画像のパスが cmarker パッケージの場所から探される
+        None if has_diagrams => ", scope: (image: (path, alt: none) => image(path, alt: alt))".to_string(),
         None => String::new(),
     };
     let body = format!(r#"#render(read("input.md"), h1-level: 1{})"#, scope);
@@ -309,6 +350,7 @@ pub(crate) async fn convert_with_typst(
     base_dir: Option<&Path>,
     opts: &ExportOptions,
     packages: Option<&Path>,
+    has_diagrams: bool,
 ) -> Result<Vec<u8>, String> {
     // Typst の cmarker パッケージで Markdown をそのまま処理
     // Markdown は raw ブロックに埋め込むと ``` を含む文書で壊れるので、ファイルを read() で読む
@@ -321,13 +363,9 @@ pub(crate) async fn convert_with_typst(
     }
 
     // 画像用の root は作業ディレクトリと同じ根（ドライブ）にある場合だけ設定する
-    let roots = base_dir.and_then(split_root).zip(split_root(work));
-    let (root, image_prefix) = match roots {
-        Some(((base_root, base_rel), (work_root, _))) if base_root == work_root => (Some(base_root), Some(base_rel)),
-        _ => (None, None),
-    };
+    let paths = typst_paths(base_dir, work);
 
-    let typ_content = build_typst_source(opts, image_prefix.as_deref());
+    let typ_content = build_typst_source(opts, paths.as_ref().map(|p| p.base.as_str()), has_diagrams);
     tokio::fs::write(&typ_path, typ_content).await
         .map_err(|e| format!("{}: {}", "Failed to create a temporary file", e))?;
 
@@ -337,7 +375,7 @@ pub(crate) async fn convert_with_typst(
         args.push("--package-cache-path".into());
         args.push(dir.to_string_lossy().to_string());
     }
-    if let Some(root) = root {
+    if let Some(TypstPaths { root, .. }) = paths {
         args.push("--root".into());
         args.push(root.to_string_lossy().to_string());
     }
@@ -409,4 +447,22 @@ pub(crate) fn error_response(msg: &str) -> Response {
         [(header::CONTENT_TYPE, "application/json")],
         serde_json::json!({"error": msg}).to_string(),
     ).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typst_source_changes_only_with_diagrams() {
+        let opts = ExportOptions::default();
+        let plain = build_typst_source(&opts, None, false);
+        assert!(plain.ends_with("#render(read(\"input.md\"), h1-level: 1)\n"));
+        assert!(build_typst_source(&opts, None, true).contains("scope: (image: (path, alt: none) => image(path, alt: alt))"));
+
+        let with_dir = build_typst_source(&opts, Some("home/me"), false);
+        assert!(with_dir.contains(r#"image(if path.starts-with("/") or path.contains("://") { path } else { "/home/me/" + path }, alt: alt)"#));
+        // 図は / で始まるパスなので、文書の画像の扱いは変わらない
+        assert_eq!(build_typst_source(&opts, Some("home/me"), true), with_dir);
+    }
 }

@@ -57,6 +57,8 @@ pub struct AppState {
     pub plantuml_server: Arc<RwLock<String>>,
     /// PlantUML の描画結果のキャッシュ
     pub plantuml_cache: Arc<crate::plantuml::PlantumlCache>,
+    /// 出力に入れる図の描画待ち（/diagrams）
+    pub diagram_jobs: crate::diagrams::DiagramJobs,
 }
 
 /// サーバーへのアクセス制御
@@ -140,6 +142,7 @@ impl AppState {
             plantuml_path: Arc::new(RwLock::new(None)),
             plantuml_server: Arc::new(RwLock::new(String::new())),
             plantuml_cache: Arc::new(Default::default()),
+            diagram_jobs: Default::default(),
         }
     }
 

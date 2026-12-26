@@ -226,6 +226,11 @@ it again to print.
 PDF uses Typst, DOCX / HTML / EPUB use pandoc. Both are downloaded by
 |:MdPreviewInstall| unless they are already on PATH. Options under `export`:
 
+WaveDrom diagrams are put into DOCX, HTML, EPUB and Typst PDFs as images.
+They are drawn by the open preview, or in the background by Chrome, Edge,
+Brave or Chromium when no preview is open. Without either, they are exported
+as code.
+
     formats         `{ "pdf", "slides", "docx", "html", "epub", "markdown" }`. Formats
                     offered in the preview's Export menu and in
                     |:MdPreviewExport| completion. `{}` hides the Export
@@ -233,7 +238,7 @@ PDF uses Typst, DOCX / HTML / EPUB use pandoc. Both are downloaded by
     pdf_engine      `"browser"`. Print the preview with Chrome, Edge, Brave or
                     Chromium, so the PDF looks like the preview. Without
                     one of them, Typst is used. `"typst"` always uses Typst
-                    (supports `template`; Mermaid, WaveDrom, math and callouts
+                    (supports `template`; Mermaid, PlantUML, math and callouts
                     are not rendered).
     browser_path    `""`. Browser for PDFs. Empty looks for Chrome, Edge,
                     Brave and Chromium in their usual places and on PATH.
