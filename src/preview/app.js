@@ -149,8 +149,10 @@ async function renderWavedromBlock(block) {
   const source = decodeURIComponent(block.dataset.wavedromSource || '');
   const wrap = block.querySelector('.wavedrom-wrap');
   if (!wrap) return;
+  let libsLoaded = false;
   try {
     await loadWavedrom();
+    libsLoaded = true;
     // SVG の中の CSS（text{...} など）と id がページや他の図に影響しないよう、img で表示する
     const img = new Image();
     img.alt = 'WaveDrom diagram';
@@ -162,6 +164,7 @@ async function renderWavedromBlock(block) {
     // 印刷（PDF）で図が欠けないよう、読み込みを待ってから次へ進む
     await loaded;
     wrap.replaceChildren(img);
+    block.classList.remove('wavedrom-errored');
     const btn = document.createElement('button');
     btn.className = 'mermaid-expand-btn';
     btn.title = 'Full screen';
@@ -174,7 +177,8 @@ async function renderWavedromBlock(block) {
     wrap.firstChild.textContent = source;
     wrap.lastChild.textContent = e?.message || 'Invalid diagram';
   }
-  block.classList.add('wavedrom-rendered');
+  // ライブラリを読み込めなかったときは描画済みにせず、次の更新でもう一度試す
+  if (libsLoaded) block.classList.add('wavedrom-rendered');
 }
 
 async function renderAllWavedrom() {
@@ -241,13 +245,16 @@ function reconcile(parent, newChildren) {
   while (parent.children.length > result.length) parent.lastElementChild.remove();
 }
 
+const UNRENDERED = '.mermaid-block:not(.mermaid-rendered),.plantuml-block:not(.plantuml-rendered),.wavedrom-block:not(.wavedrom-rendered)';
+
 async function renderContent(html) {
   // 新しい内容は切り離した要素の上で全部加工してから、最後に差分だけ DOM に入れる
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
 
   // pulldown-cmark の ```mermaid → mermaid-block に変換
-  tmp.querySelectorAll('code.language-mermaid').forEach(code => {
+  // （本文に直接書かれた <code class="language-…"> は <pre> の中に無いので、図にしない）
+  tmp.querySelectorAll('pre > code.language-mermaid').forEach(code => {
     const source = encodeURIComponent(code.textContent || '');
     const id = 'mmd-' + hashStr(source);
     const block = document.createElement('div');
@@ -260,7 +267,7 @@ async function renderContent(html) {
   });
 
   // ```plantuml / ```puml → plantuml-block に変換
-  tmp.querySelectorAll('code.language-plantuml, code.language-puml').forEach(code => {
+  tmp.querySelectorAll('pre > code.language-plantuml, pre > code.language-puml').forEach(code => {
     const block = document.createElement('div');
     block.className = 'plantuml-block';
     block.dataset.plantumlSource = encodeURIComponent(code.textContent || '');
@@ -269,7 +276,7 @@ async function renderContent(html) {
   });
 
   // ```wavedrom → wavedrom-block に変換
-  tmp.querySelectorAll('code.language-wavedrom').forEach(code => {
+  tmp.querySelectorAll('pre > code.language-wavedrom').forEach(code => {
     const block = document.createElement('div');
     block.className = 'wavedrom-block';
     block.dataset.wavedromSource = encodeURIComponent(code.textContent || '');
@@ -324,6 +331,12 @@ async function renderContent(html) {
   await renderAllMermaid();
   await renderAllPlantuml();
   await renderAllWavedrom();
+  // 描画前の図（Rendering…）を写したスライドは、描き終わった図で作り直す
+  if (!slidesEl.hidden && slideBody.querySelector(UNRENDERED)) {
+    const top = slideBody.scrollTop;
+    showSlide(slideIdx);
+    slideBody.scrollTop = top;
+  }
   positionDiffMarkers();
   if (pendingScroll) { scrollToLine(pendingScroll.line, pendingScroll.total, pendingScroll.sync); pendingScroll = null; }
   else highlightCursor();
@@ -1224,7 +1237,20 @@ function alignBlocks(oldTexts, newTexts) {
 }
 const RICH = '.code-wrap,.mermaid-block,.plantuml-block,.wavedrom-block,table,.math-display,pre';
 const isRich = el => el.matches(RICH) || !!el.querySelector(RICH);
-const blockText = el => el.textContent.replace(/\s+/g, ' ').trim();
+// 図は描画後の文字ではなくソースで比べる（変更前の側はソースのコードブロックなので、そのままでは一致しない）
+const DIAGRAM = '.mermaid-block,.plantuml-block,.wavedrom-block';
+function blockText(el) {
+  let root = el;
+  if (el.matches(DIAGRAM) || el.querySelector(DIAGRAM)) {
+    root = document.createElement('div');
+    root.append(el.cloneNode(true));
+    root.querySelectorAll(DIAGRAM).forEach(d => {
+      const { mermaidSource, plantumlSource, wavedromSource } = d.dataset;
+      d.replaceWith(decodeURIComponent(mermaidSource ?? plantumlSource ?? wavedromSource ?? ''));
+    });
+  }
+  return root.textContent.replace(/\s+/g, ' ').trim();
+}
 
 // 削除された内容 / 変更前の内容を折りたたみで表示する要素
 function makeGhost(kind, html) {

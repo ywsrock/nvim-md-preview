@@ -9,6 +9,9 @@ All notable changes are documented here. This project follows [Semantic Versioni
 
 ### Fixed
 - Git changes that arrived while a diagram was still being drawn were not marked until the next edit.
+- The preview stopped updating when the document had inline HTML code with a diagram language, such as `<code class="language-mermaid">`.
+- A diagram added or edited while slides were open stayed at "Rendering…" until you changed slides.
+- An unchanged diagram right next to a changed paragraph was marked as changed.
 
 ## [0.10.0] - 2026-11-23
 
