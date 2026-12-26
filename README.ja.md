@@ -175,10 +175,10 @@ Markdown・vimwiki・Quarto・R Markdown・MDX のファイルは文書として
 
 `:MdPreviewExport pdf` で、**プレビューと同じ見た目の PDF**（図・数式・callout・色付きのコードを含む）をファイルの隣に書き出します。PC に入っている Chrome・Edge・Brave・Chromium のいずれかで、画面を出さずにプレビューを印刷します。用紙サイズ・余白・フォント・目次・見出し番号は設定に従います。DOCX・HTML・EPUB は pandoc で出力します。未保存の編集も含まれます。
 
-WaveDrom の図は、DOCX・HTML・EPUB と、Typst で作る PDF にも画像で入ります。図は開いているプレビューが描き、プレビューを開いていなければ Chrome・Edge・Brave・Chromium のいずれかが画面を出さずに描きます。どちらも使えないときはコードのまま出力します。Mermaid と PlantUML の図は、これらの形式ではコードのまま出力されます。
+Mermaid・PlantUML・WaveDrom の図は、DOCX・HTML・EPUB と、Typst で作る PDF にも、常に明るい色の画像で入ります。図は開いているプレビューが描き、プレビューを開いていなければ Chrome・Edge・Brave・Chromium のいずれかが画面を出さずに描きます。どちらも使えないときはコードのまま出力します。PlantUML の図には、プレビューと同じく `plantuml` か `plantuml_server` が必要です。サーバーを使う場合は、ほかのサイトからの画像の読み取り（CORS）を許可している必要があります（plantuml.com は許可しています）。
 
 > [!NOTE]
-> これらのブラウザが無い場合は、Typst で PDF を作ります（どちらを使うかは `:checkhealth md_preview` で分かります）。Typst の出力は独自のテンプレートに対応しますが、Mermaid と PlantUML の図・数式・callout は描画されません。
+> これらのブラウザが無い場合は、Typst で PDF を作ります（どちらを使うかは `:checkhealth md_preview` で分かります）。Typst の出力は独自のテンプレートに対応しますが、数式・callout は描画されません。
 
 ## レシピ
 
@@ -354,14 +354,14 @@ require("md_preview").setup({
 | オプション | 既定値 | 説明 |
 |---|---|---|
 | `plantuml_path` | `""` | ` ```plantuml ` と ` ```puml ` のブロックを描く `plantuml` コマンド、または `plantuml.jar`（`java -jar` で実行）。空なら `PATH` 上の `plantuml` を使います。見つからなければコードのまま表示します。 |
-| `plantuml_server` | `""` | PlantUML サーバーの URL（例: `"https://www.plantuml.com/plantuml"`）。設定すると `plantuml` を実行せず、ブラウザがこのサーバーから図を読み込みます。図のソースは手元のマシンの外に出ます。空ならサーバーは使いません。 |
+| `plantuml_server` | `""` | PlantUML サーバーの URL（例: `"https://www.plantuml.com/plantuml"`）。設定すると `plantuml` を実行せず、ブラウザがこのサーバーから図を読み込みます。図のソースは手元のマシンの外に出ます。出力のときも、プレビューを開いていなくてもこのサーバーを使います。空ならサーバーは使いません。 |
 
 ### 出力（`export = { ... }`）
 
 | 設定 | 既定値 | 説明 |
 |---|---|---|
 | `formats` | `{ "pdf", "slides", "docx", "html", "epub", "markdown" }` | プレビューの Export メニューと `:MdPreviewExport` の補完に出す形式。`{}` にすると Export ボタンを隠します。 |
-| `pdf_engine` | `"browser"` | PDF の作り方。`"browser"` は Chrome・Edge・Brave・Chromium でプレビューを印刷するので、プレビューと同じ見た目になります。これらが無ければ Typst を使います。`"typst"` は常に Typst を使います（`template` に対応。Mermaid と PlantUML の図・数式・callout は描画されません）。 |
+| `pdf_engine` | `"browser"` | PDF の作り方。`"browser"` は Chrome・Edge・Brave・Chromium でプレビューを印刷するので、プレビューと同じ見た目になります。これらが無ければ Typst を使います。`"typst"` は常に Typst を使います（`template` に対応。数式・callout は描画されません）。 |
 | `browser_path` | `""` | PDF の作成に使うブラウザ。空なら、Chrome・Edge・Brave・Chromium を標準の場所と `PATH` から探します。 |
 | `docx_engine` | `"pandoc"` | `"pandoc"` なら `:MdPreviewInstall` で DOCX・HTML・EPUB 用の pandoc をダウンロードします（`PATH` にあるか `pandoc_path` を設定していればダウンロードしません）。それ以外の値ではダウンロードしません。 |
 | `pandoc_path` | `""` | pandoc のパス。空ならダウンロードしたもの、次に `PATH` 上の `pandoc` を使います。 |

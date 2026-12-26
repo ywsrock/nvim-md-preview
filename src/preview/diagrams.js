@@ -1,10 +1,16 @@
 // /diagrams: 出力（DOCX・EPUB・HTML・Typst）に入れる図を PNG にして、サーバーに送り返す
-import { loadWavedrom, wavedromUri, loadImage } from './wavedrom.js';
+import { loadScript, loadWavedrom, wavedromUri, svgUri, loadImage } from './wavedrom.js';
 
 const { job, sources } = window.__MDP_DIAGRAMS__;
 // 印刷しても粗く見えないように 2 倍で描く。Safari が描ける大きさ（約 1600 万画素）を超える図は、倍率を下げる
 const SCALE = 2;
 const MAX_PIXELS = 16_000_000;
+// PlantUML サーバーの応答を待つ時間。サーバー側の時間切れ（10 秒以上）より短くして、ほかの図の結果は返せるようにする
+const FETCH_TIMEOUT = 8000;
+
+// ソースの誤り。別の方法で描き直しても直らない
+class InvalidSource extends Error {}
+const checkSource = async f => { try { return await f(); } catch (e) { throw new InvalidSource(e?.message); } };
 
 async function toPng(uri) {
   const img = await loadImage(uri);
@@ -18,21 +24,87 @@ async function toPng(uri) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   const [head, png] = canvas.toDataURL('image/png').split(',');
-  return head === 'data:image/png;base64' && png ? { png, width: Math.round(w) } : {};
+  if (head !== 'data:image/png;base64' || !png) throw new Error('Cannot make a PNG');
+  return { png, width: Math.round(w) };
 }
 
-// 結果: { png, width } | { invalid: true }（ソースの誤り）| {}（描けなかった。サーバーは別の方法を試す）
-async function draw(source) {
+// ── Mermaid ───────────────────────────────────────────────────
+let mermaidLoaded = null;
+let mermaidCount = 0;
+
+async function mermaidPng(source) {
+  mermaidLoaded ??= loadScript('/lib/mermaid.min.js');
+  await mermaidLoaded;
+  const { mermaid } = window;
+  // 紙に合わせて、プレビューのテーマに関係なく明るい色で描く（このページの中だけの設定）
+  const config = { startOnLoad: false, theme: 'default', securityLevel: 'strict', suppressErrorRendering: true };
+  mermaid.initialize(config);
+  await checkSource(() => mermaid.parse(source));
+  const render = async () => toPng(mermaidUri((await mermaid.render('mmd-' + ++mermaidCount, source)).svg));
   try {
-    await loadWavedrom();
-    let uri;
-    try { uri = wavedromUri(source); } catch (_) { return { invalid: true }; }
-    return await toPng(uri);
+    return await render();
   } catch (_) {
-    return {};
+    // 文字に HTML（foreignObject）を使う図を PNG にできないブラウザがある。文字も SVG だけで描き直す
+    //   （はじめからこうしないのは、マインドマップの文字がずれ、図の中の数式が出ないため）
+    mermaid.initialize({
+      ...config, htmlLabels: false, flowchart: { htmlLabels: false },
+      // 図の中の %%{init}%% で戻させない（前の 6 つは Mermaid の既定）
+      secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'maxEdges', 'htmlLabels'],
+    });
+    return render();
   }
 }
 
+// Mermaid の SVG は幅が 100% で、中に <br> のような XML でない書き方もあるので、画像にできる形に直す
+function mermaidUri(svg) {
+  const el = new DOMParser().parseFromString(svg, 'text/html').querySelector('svg');
+  const { width, height } = el.viewBox.baseVal;
+  el.setAttribute('width', width);
+  el.setAttribute('height', height);
+  el.style.maxWidth = '';
+  return svgUri(new XMLSerializer().serializeToString(el));
+}
+
+// ── PlantUML ──────────────────────────────────────────────────
+// 設定された PlantUML サーバーから SVG を読む。ほかのサイトに読ませないサーバーでは失敗する
+async function fetchSvg(url) {
+  const res = await fetch(url, {
+    credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(FETCH_TIMEOUT),
+  });
+  // 文法の誤りは 400 で、エラーの内容を描いた図が返る
+  if (res.status === 400) throw new InvalidSource('PlantUML syntax error');
+  const svg = await res.text();
+  if (!res.ok || !svg.includes('<svg')) throw new Error('Not an SVG');
+  return svg;
+}
+
+const DRAW = {
+  mermaid: mermaidPng,
+  wavedrom: async source => {
+    await loadWavedrom();
+    return toPng(await checkSource(() => wavedromUri(source)));
+  },
+  // サーバーがローカルの plantuml で描いた SVG
+  svg: async source => toPng(svgUri(source)),
+  svg_url: async (_, fetched) => toPng(svgUri(await fetched)),
+};
+
+// 結果: { png, width } | { invalid: true }（ソースの誤り）| {}（描けなかった。サーバーは別の方法を試す）
+async function draw({ kind, source }, fetched) {
+  try {
+    return await DRAW[kind](source, fetched);
+  } catch (e) {
+    return e instanceof InvalidSource ? { invalid: true } : {};
+  }
+}
+
+// 通信は並行に、描画は 1 つずつ行う
+const fetches = sources.map(({ kind, source }) => {
+  if (kind !== 'svg_url') return null;
+  const fetched = fetchSvg(source);
+  fetched.catch(() => {});  // 失敗は draw で受け取る
+  return fetched;
+});
 const results = [];
-for (const source of sources) results.push(await draw(source));
+for (const [i, item] of sources.entries()) results.push(await draw(item, fetches[i]));
 await fetch('/diagrams?job=' + encodeURIComponent(job), { method: 'POST', body: JSON.stringify(results) });

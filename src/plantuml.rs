@@ -16,10 +16,18 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// キャッシュする図の数の上限（超えたら空にする）
 const CACHE_MAX: usize = 200;
 
+/// plantuml が描いた図
+#[derive(Clone)]
+pub(crate) struct Rendered {
+    pub svg: String,
+    /// 図ではなく、エラーの内容を描いたもの（文法の誤り、Graphviz が無い など）
+    pub is_error: bool,
+}
+
 /// 描画結果のキャッシュ（ソース → SVG）と、同時に動かす plantuml を 1 つに絞るためのロック
 #[derive(Default)]
 pub struct PlantumlCache {
-    svgs: Mutex<HashMap<String, String>>,
+    svgs: Mutex<HashMap<String, Rendered>>,
 }
 
 /// POST /plantuml — 本文は図のソース
@@ -35,7 +43,7 @@ pub(crate) async fn plantuml_handler(State(state): State<Arc<AppState>>, body: S
                 "error": "PlantUML is not installed. Install it, or set plantuml_server in setup()."
             }),
             Some(path) => match render_local(&state, &path, &body).await {
-                Ok(svg) => serde_json::json!({ "svg": svg }),
+                Ok(r) => serde_json::json!({ "svg": r.svg }),
                 Err(e) => serde_json::json!({ "error": e }),
             },
         }
@@ -53,22 +61,22 @@ fn wrap_source(source: &str) -> String {
 }
 
 /// ローカルの plantuml で SVG を作る（同じソースはキャッシュから返す）
-async fn render_local(state: &AppState, path: &Path, source: &str) -> Result<String, String> {
+pub(crate) async fn render_local(state: &AppState, path: &Path, source: &str) -> Result<Rendered, String> {
     let source = wrap_source(source);
     // ロックを持ったまま描画して、plantuml（JVM）を同時に何個も起動しないようにする
     let mut cache = state.plantuml_cache.svgs.lock().await;
-    if let Some(svg) = cache.get(&source) {
-        return Ok(svg.clone());
+    if let Some(rendered) = cache.get(&source) {
+        return Ok(rendered.clone());
     }
-    let svg = run_plantuml(path, &source).await?;
+    let rendered = run_plantuml(path, &source).await?;
     if cache.len() >= CACHE_MAX {
         cache.clear();
     }
-    cache.insert(source, svg.clone());
-    Ok(svg)
+    cache.insert(source, rendered.clone());
+    Ok(rendered)
 }
 
-async fn run_plantuml(path: &Path, source: &str) -> Result<String, String> {
+async fn run_plantuml(path: &Path, source: &str) -> Result<Rendered, String> {
     let is_jar = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"));
     let mut cmd = if is_jar {
         let mut c = Command::new("java");
@@ -98,7 +106,12 @@ async fn run_plantuml(path: &Path, source: &str) -> Result<String, String> {
     // 文法エラーのときも plantuml はエラーの内容を描いた SVG を返す（終了コードは 0 以外）
     let stdout = String::from_utf8_lossy(&out.stdout);
     match stdout.find("<svg") {
-        Some(start) => Ok(stdout[start..].trim_end().to_string()),
+        Some(start) => {
+            let svg = stdout[start..].trim_end().to_string();
+            // Graphviz が無いときは、その旨を描いた図を返すが、終了コードは 0
+            let is_error = !out.status.success() || svg.contains("Dot executable does not exist");
+            Ok(Rendered { svg, is_error })
+        }
         None => {
             let err = String::from_utf8_lossy(&out.stderr);
             let line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("no output");

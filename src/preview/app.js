@@ -797,7 +797,7 @@ async function showContent(data) {
     await renderContent(data.html);
   }
 }
-function drawDiagrams(job) {
+function drawDiagrams(job, timeout) {
   const frame = document.createElement('iframe');
   // display:none にすると図の大きさを測れないブラウザがある
   frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;height:600px;border:0';
@@ -805,7 +805,7 @@ function drawDiagrams(job) {
   frame.tabIndex = -1;
   frame.src = '/diagrams?job=' + encodeURIComponent(job);
   document.body.appendChild(frame);
-  setTimeout(() => frame.remove(), 15000);
+  setTimeout(() => frame.remove(), timeout + 5000);
 }
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
@@ -822,7 +822,7 @@ function connect() {
       return;
     }
     // 出力に入れる図を描くよう頼まれた。画面の外の iframe で描き、結果は iframe からサーバーに送る
-    if (data.type === 'diagrams') { drawDiagrams(data.job); return; }
+    if (data.type === 'diagrams') { drawDiagrams(data.job, data.timeout); return; }
     if (data.type === 'diff') {
       diffState = data;
       applyDiffColors();

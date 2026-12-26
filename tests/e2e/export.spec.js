@@ -66,8 +66,8 @@ async function exportAs(p, format) {
   return out;
 }
 // 図を描くページは preview のタブとは別なので、最初にプレビューを開いておく
-async function withTab(page, doc, exportOptions = {}) {
-  const p = await start(doc, exportOptions);
+async function withTab(page, doc, exportOptions = {}, options = {}) {
+  const p = await start(doc, exportOptions, options);
   await page.goto(p.url);
   await expect(page.locator("#content h1")).toBeVisible();
   await openDoc(p);
@@ -79,8 +79,8 @@ function pngSize(file) {
   return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
 }
 
-test("leaves documents without WaveDrom as they are", async ({ page }) => {
-  const doc = `# T\n\n${F}mermaid\nflowchart LR\n  A --> B\n${F}\n\n![x](x.png)\n`;
+test("leaves documents without diagrams as they are", async ({ page }) => {
+  const doc = `# T\n\n${F}js\nmermaid();\n${F}\n\n![x](x.png)\n`;
   const p = await withTab(page, doc);
   const jobs = [];
   page.on("request", (r) => { if (r.url().includes("/diagrams")) jobs.push(r.url()); });
@@ -269,6 +269,136 @@ test("opens its own server when the other localhost address is in use", async ({
     await exportAs(p, "pdf");
   } finally {
     await new Promise((resolve) => { other.closeAllConnections(); other.close(resolve); });
+  }
+});
+
+// ── Mermaid と PlantUML ───────────────────────────────────────
+const code = (lang, source, indent = "") => [F + lang, ...source.split("\n"), F].map((l) => indent + l).join("\n");
+const FLOW = 'flowchart LR\n  A["開始"] --> B["終了"]';
+const alts = () => [...recorded("input.md").matchAll(/!\[(\w+) diagram\]/g)].map((m) => m[1]);
+const messages = (p) => p.expr("execute('messages')");
+
+// 受け取ったソースを文字にして描く plantuml の代役。broken があれば、本物と同じく図を返して失敗で終わる
+function plantumlStub() {
+  const file = path.join(tools, "plantuml");
+  fs.writeFileSync(file, [
+    "#!/bin/sh",
+    `echo run >> "${tools}/plantuml-runs"`,
+    "src=$(tr '\\n' ' ')",
+    `printf '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="40"><text x="10" y="25">%s</text></svg>' "$src"`,
+    'case "$src" in *broken*) exit 200;; esac',
+    "",
+  ].join("\n"), { mode: 0o755 });
+  return file;
+}
+
+test("draws Mermaid and PlantUML in the open preview for every format", async ({ page }) => {
+  const doc = `# T\n\n${code("mermaid", FLOW)}\n\n- item\n\n${code("plantuml", "Bob - Alice", "  ")}\n\n> quote\n${code("puml", "A - B", "> ")}\n\n${block(SIGNAL)}\n`;
+  const p = await withTab(page, doc, {}, { plantuml_path: plantumlStub() });
+  await page.evaluate(() => { if (document.documentElement.dataset.theme !== "dark") document.getElementById("themeBtn").click(); });
+  const svg = page.locator("#content .mermaid-svg-wrap svg");
+  await expect(svg).toBeVisible();
+  const before = await svg.evaluate((el) => el.outerHTML);
+  for (const format of ["docx", "epub", "html", "pdf"]) {
+    await exportAs(p, format);
+    expect(alts()).toEqual(["Mermaid", "PlantUML", "PlantUML", "WaveDrom"]);
+    expect(recorded("input.md")).not.toContain(F);
+  }
+  expect(recorded("input.md")).toMatch(/^ {2}!\[PlantUML/m);
+  expect(recorded("input.md")).toMatch(/^> !\[PlantUML/m);
+  expect(pngSize(path.join(tools, "nvim-md-preview-diagram-1.png")).width).toBeGreaterThan(200);
+  expect(pngSize(path.join(tools, "nvim-md-preview-diagram-2.png"))).toEqual({ width: 600, height: 80 });
+  // 出力は明るい色で描き、暗いテーマのプレビューは変えない
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  expect(await svg.evaluate((el) => el.outerHTML)).toBe(before);
+  const png = fs.readFileSync(path.join(tools, "nvim-md-preview-diagram-1.png")).toString("base64");
+  const darkest = await page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = "data:image/png;base64," + data;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.width; canvas.height = img.height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    // 左の箱の中の、文字にかからない所
+    return [...ctx.getImageData(40, img.height / 2, 1, 1).data];
+  }, png);
+  expect(Math.min(...darkest)).toBeGreaterThan(200);
+  expect(messages(p)).not.toContain("exported as code");
+});
+
+test("exports broken Mermaid and PlantUML as code", async ({ page }) => {
+  const doc = `# T\n\n${code("mermaid", "flowchart LR\n  A --> --> [")}\n\n${code("mermaid", FLOW)}\n\n${code("plantuml", "broken")}\n\n${code("plantuml", "A - B")}\n`;
+  const p = await withTab(page, doc, {}, { plantuml_path: plantumlStub() });
+  await exportAs(p, "docx");
+  expect(alts()).toEqual(["Mermaid", "PlantUML"]);
+  expect(recorded("input.md")).toContain("A --> --> [");
+  expect(recorded("input.md")).toContain(code("plantuml", "broken"));
+  expect(messages(p).match(/exported as code/g)).toHaveLength(1);
+  expect(messages(p)).toContain("2 diagrams were exported as code. Check the source");
+});
+
+test("draws Mermaid without HTML labels where the browser cannot make a PNG of them", async ({ page }) => {
+  await page.addInitScript(() => {
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (img, ...rest) {
+      if (decodeURIComponent(img.src).includes("<foreignObject")) throw new DOMException("tainted", "SecurityError");
+      return draw.call(this, img, ...rest);
+    };
+  });
+  const forced = '%%{init: {"htmlLabels": true, "flowchart": {"htmlLabels": true}}}%%\n' + FLOW;
+  const p = await withTab(page, `# T\n\n${code("mermaid", FLOW)}\n\n${code("mermaid", forced)}\n`);
+  await exportAs(p, "docx");
+  expect(alts()).toEqual(["Mermaid", "Mermaid"]);
+});
+
+test("draws Mermaid and PlantUML with a headless browser", async () => {
+  const p = await start(`# T\n\n${code("mermaid", FLOW)}\n\n${code("puml", "A - B")}\n`,
+    { browser_path: process.env.MDP_TEST_BROWSER || chromium.executablePath() }, { plantuml_path: plantumlStub() });
+  await openDoc(p);
+  await exportAs(p, "docx");
+  expect(alts()).toEqual(["Mermaid", "PlantUML"]);
+});
+
+test("does not run plantuml when nothing can draw diagrams", async () => {
+  const p = await start(`# T\n\n${code("puml", "A - B")}\n`, {}, { plantuml_path: plantumlStub() });
+  await openDoc(p);
+  await exportAs(p, "docx");
+  expect(recorded("input.md")).toContain(code("puml", "A - B"));
+  expect(fs.existsSync(path.join(tools, "plantuml-runs"))).toBe(false);
+  expect(messages(p)).toContain("1 PlantUML diagram was exported as code");
+});
+
+test("reads diagrams from the PlantUML server when it allows that", async ({ page }) => {
+  const state = { cors: true, status: 200 };
+  const urls = [];
+  const server = http.createServer((req, res) => {
+    urls.push(req.url);
+    res.writeHead(state.status, { "content-type": "image/svg+xml", ...(state.cors ? { "access-control-allow-origin": "*" } : {}) });
+    res.end('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><rect width="200" height="50"/></svg>');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  try {
+    const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
+    const p = await withTab(page, `# T\n\n${code("puml", "A - B")}\n`, {},
+      { plantuml_path: plantumlStub(), plantuml_server: `http://127.0.0.1:${port}/plantuml` });
+    await exportAs(p, "docx");
+    expect(alts()).toEqual(["PlantUML"]);
+    expect(pngSize(path.join(tools, "nvim-md-preview-diagram-1.png"))).toEqual({ width: 400, height: 100 });
+    // 文法の誤りは 400 で返る
+    state.status = 400;
+    await exportAs(p, "epub");
+    expect(alts()).toEqual([]);
+    expect(messages(p)).toContain("Check the source");
+    // ほかのサイトに読ませないサーバー
+    Object.assign(state, { status: 200, cors: false });
+    await exportAs(p, "html");
+    expect(alts()).toEqual([]);
+    expect(messages(p)).toContain(":checkhealth md_preview");
+    expect(urls.every((u) => /^\/plantuml\/svg\/[\w-]+$/.test(u))).toBe(true);
+    expect(fs.existsSync(path.join(tools, "plantuml-runs"))).toBe(false);
+  } finally {
+    await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
   }
 });
 

@@ -1,5 +1,5 @@
-//! pandoc / Typst の出力に WaveDrom の図を画像で入れる（/diagrams）
-//!   1. 文書から ```wavedrom のブロックを探す
+//! pandoc / Typst の出力に Mermaid・PlantUML・WaveDrom の図を画像で入れる（/diagrams）
+//!   1. 文書から図のブロックを探す（PlantUML は、ここで plantuml に SVG を描かせる）
 //!   2. 開いているプレビューのタブか、画面なしの Chromium 系ブラウザに /diagrams を開かせ、図を PNG にして送り返してもらう
 //!   3. 変換ツールに渡す Markdown の、描けた図のブロックだけを画像に差し替える
 //!
@@ -13,16 +13,59 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
-use serde::Deserialize;
-use std::{collections::HashMap, ops::Range, path::Path, sync::{Arc, Mutex}, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, ops::Range, path::Path, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::sync::oneshot;
-use crate::markdown;
+use crate::{markdown, plantuml};
 use crate::state::AppState;
 
-/// 1 つの方法（タブ / ブラウザ）で描くのを待つ時間の上限
+/// 1 つの方法（タブ / ブラウザ）で描くのを待つ時間の上限。Mermaid は描くのに時間がかかるので、数に応じて延ばす
 const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+const TIMEOUT_PER_MERMAID: Duration = Duration::from_millis(500);
+/// 1 回の出力で、ローカルの plantuml を新しく動かし始める時間の上限（1 つの図の上限は plantuml.rs にある）
+const PLANTUML_BUDGET: Duration = Duration::from_secs(60);
 /// 送り返される PNG の合計の上限（axum の既定の 2 MB では大きな図が入らない）
 pub(crate) const MAX_BODY: usize = 64 * 1024 * 1024;
+
+/// 図の種類
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Mermaid,
+    PlantUml,
+    WaveDrom,
+}
+
+impl Kind {
+    /// コードブロックの言語名（プレビューで図にするものと同じ）
+    fn from_lang(lang: &str) -> Option<Self> {
+        match lang {
+            "mermaid" => Some(Kind::Mermaid),
+            "plantuml" | "puml" => Some(Kind::PlantUml),
+            "wavedrom" => Some(Kind::WaveDrom),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Mermaid => "Mermaid",
+            Kind::PlantUml => "PlantUML",
+            Kind::WaveDrom => "WaveDrom",
+        }
+    }
+}
+
+/// /diagrams に渡す、図の元になるもの
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "source", rename_all = "snake_case")]
+enum Source {
+    Mermaid(String),
+    Wavedrom(String),
+    /// ローカルの plantuml が描いた SVG
+    Svg(String),
+    /// PlantUML サーバーの SVG の URL
+    SvgUrl(String),
+}
 
 /// 描けた図
 #[derive(Clone, Debug, PartialEq)]
@@ -43,7 +86,7 @@ enum Drawn {
 }
 
 struct Job {
-    sources: Vec<String>,
+    sources: Vec<Source>,
     /// これまでに届いた結果
     drawn: Vec<Drawn>,
     /// まだ返事をしていないページの数
@@ -59,13 +102,14 @@ pub struct DiagramJobs(Arc<Mutex<HashMap<String, Job>>>);
 /// 待つのをやめたら（時間切れを含む）ジョブを消し、遅れて届いた結果を受け付けない
 struct Ticket {
     id: String,
+    timeout: Duration,
     jobs: DiagramJobs,
 }
 
 impl Ticket {
     /// 結果を待つ。時間切れなら、それまでに届いた分を返す
     async fn wait(&self, rx: &mut oneshot::Receiver<Vec<Drawn>>) -> Option<Vec<Drawn>> {
-        if let Ok(result) = tokio::time::timeout(TIMEOUT, &mut *rx).await {
+        if let Ok(result) = tokio::time::timeout(self.timeout, &mut *rx).await {
             return result.ok();
         }
         // 時間切れと同時に終わったジョブの結果は、rx に届いている
@@ -86,15 +130,17 @@ impl DiagramJobs {
     }
 
     /// pages: 描くように頼むページの数
-    fn add(&self, sources: Vec<String>, pages: usize) -> Option<(Ticket, oneshot::Receiver<Vec<Drawn>>)> {
+    fn add(&self, sources: Vec<Source>, pages: usize) -> Option<(Ticket, oneshot::Receiver<Vec<Drawn>>)> {
         // ほかのページから推測できないように、OS の乱数で作る
         let mut bytes = [0u8; 16];
         getrandom::getrandom(&mut bytes).ok()?;
         let id: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
         let (done, rx) = oneshot::channel();
         let drawn = vec![Drawn::Failed; sources.len()];
+        let mermaid = sources.iter().filter(|s| matches!(s, Source::Mermaid(_))).count() as u32;
+        let timeout = TIMEOUT + TIMEOUT_PER_MERMAID * mermaid;
         self.lock().insert(id.clone(), Job { sources, drawn, waiting: pages, done });
-        Some((Ticket { id, jobs: self.clone() }, rx))
+        Some((Ticket { id, timeout, jobs: self.clone() }, rx))
     }
 }
 
@@ -210,14 +256,69 @@ fn crc32(data: &[u8]) -> u32 {
 // ── 描画 ──────────────────────────────────────────────────────
 
 /// 図を描く。開いているタブ → 画面なしのブラウザ の順に試す
-async fn draw(state: &AppState, work: &Path, sources: &[String]) -> Vec<Drawn> {
-    let mut results = vec![Drawn::Failed; sources.len()];
-
+async fn draw(state: &AppState, work: &Path, blocks: &[Block]) -> Vec<Drawn> {
+    let mut results = vec![Drawn::Failed; blocks.len()];
     // LAN モードでは、ほかの端末のタブにも届いてしまうので、タブには頼まない
-    let tabs = state.tx.receiver_count();
-    if !state.access.lan && tabs > 0 {
-        if let Some((ticket, mut rx)) = state.diagram_jobs.add(sources.to_vec(), tabs) {
-            let _ = state.tx.send(serde_json::json!({ "type": "diagrams", "job": ticket.id }).to_string());
+    let tabs = if state.access.lan { 0 } else { state.tx.receiver_count() };
+    let browser = state.browser_path.read().await.clone();
+    if tabs == 0 && browser.is_none() {
+        return results; // 描く方法が無いので、plantuml も動かさない
+    }
+
+    // 描く元になるものを用意できた図だけを、ブラウザに頼む
+    let mut indexes = Vec::new();
+    let mut sources = Vec::new();
+    for (i, prepared) in prepare(state, blocks).await.into_iter().enumerate() {
+        match prepared {
+            Ok(source) => {
+                indexes.push(i);
+                sources.push(source);
+            }
+            Err(drawn) => results[i] = drawn,
+        }
+    }
+    if !sources.is_empty() {
+        for (i, drawn) in indexes.into_iter().zip(draw_sources(state, work, sources, tabs, browser.as_deref()).await) {
+            results[i] = drawn;
+        }
+    }
+    results
+}
+
+/// 図ごとに、ブラウザに渡すものを用意する。PlantUML はプレビューと同じ設定（サーバーかローカルの plantuml）で描く
+async fn prepare(state: &AppState, blocks: &[Block]) -> Vec<Result<Source, Drawn>> {
+    let server = state.plantuml_server.read().await.clone();
+    let path = state.plantuml_path.read().await.clone();
+    let start = Instant::now();
+    let mut prepared = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let source = block.source.clone();
+        prepared.push(match (block.kind, &path) {
+            _ if source.trim().is_empty() => Err(Drawn::Invalid),
+            (Kind::Mermaid, _) => Ok(Source::Mermaid(source)),
+            (Kind::WaveDrom, _) => Ok(Source::Wavedrom(source)),
+            (Kind::PlantUml, _) if !server.is_empty() => Ok(Source::SvgUrl(plantuml::server_url(&server, &source))),
+            (Kind::PlantUml, Some(path)) if start.elapsed() < PLANTUML_BUDGET => {
+                match plantuml::render_local(state, path, &source).await {
+                    Ok(r) if r.is_error => Err(Drawn::Invalid),
+                    Ok(r) => Ok(Source::Svg(r.svg)),
+                    Err(_) => Err(Drawn::Failed),
+                }
+            }
+            (Kind::PlantUml, _) => Err(Drawn::Failed),
+        });
+    }
+    prepared
+}
+
+async fn draw_sources(state: &AppState, work: &Path, sources: Vec<Source>, tabs: usize, browser: Option<&Path>) -> Vec<Drawn> {
+    let mut results = vec![Drawn::Failed; sources.len()];
+    if tabs > 0 {
+        if let Some((ticket, mut rx)) = state.diagram_jobs.add(sources.clone(), tabs) {
+            let message = serde_json::json!({
+                "type": "diagrams", "job": ticket.id, "timeout": ticket.timeout.as_millis() as u64,
+            });
+            let _ = state.tx.send(message.to_string());
             if let Some(drawn) = ticket.wait(&mut rx).await {
                 results = drawn;
             }
@@ -225,10 +326,9 @@ async fn draw(state: &AppState, work: &Path, sources: &[String]) -> Vec<Drawn> {
     }
 
     let failed: Vec<usize> = (0..results.len()).filter(|&i| results[i] == Drawn::Failed).collect();
-    let browser = state.browser_path.read().await.clone();
     if let (false, Some(browser)) = (failed.is_empty(), browser) {
-        let rest: Vec<String> = failed.iter().map(|&i| sources[i].clone()).collect();
-        if let Some(drawn) = draw_with_browser(state, &browser, work, rest).await {
+        let rest: Vec<Source> = failed.iter().map(|&i| sources[i].clone()).collect();
+        if let Some(drawn) = draw_with_browser(state, browser, work, rest).await {
             for (i, d) in failed.into_iter().zip(drawn) {
                 results[i] = d;
             }
@@ -238,7 +338,7 @@ async fn draw(state: &AppState, work: &Path, sources: &[String]) -> Vec<Drawn> {
 }
 
 /// Chromium 系ブラウザを画面なしで起動して描く。結果が届いたら閉じる
-async fn draw_with_browser(state: &AppState, browser: &Path, work: &Path, sources: Vec<String>) -> Option<Vec<Drawn>> {
+async fn draw_with_browser(state: &AppState, browser: &Path, work: &Path, sources: Vec<Source>) -> Option<Vec<Drawn>> {
     let (ticket, mut rx) = state.diagram_jobs.add(sources, 1)?;
     let mut url = format!("{}/diagrams?job={}", state.local_origin(), ticket.id);
     if let Some(token) = &state.access.token {
@@ -314,25 +414,27 @@ pub(crate) async fn embed(state: &AppState, work: &Path, content: &str, target: 
     if blocks.is_empty() {
         return None;
     }
-    let sources: Vec<String> = blocks.iter().map(|b| b.source.clone()).collect();
-    let drawn = draw(state, work, &sources).await;
+    let drawn = draw(state, work, &blocks).await;
 
     let mut images = Vec::new();
+    // 画像にできなかった図の (種類, ソースの誤りか)
+    let mut missing = Vec::new();
     for (i, (block, drawn)) in blocks.iter().zip(&drawn).enumerate() {
-        let Drawn::Image(image) = drawn else { continue; };
+        let Drawn::Image(image) = drawn else {
+            missing.push((block.kind, *drawn == Drawn::Invalid));
+            continue;
+        };
         let name = format!("nvim-md-preview-diagram-{}.png", i + 1);
         let file = work.join(&name);
         if target != Target::PandocInline && tokio::fs::write(&file, &image.png).await.is_err() {
+            missing.push((block.kind, false));
             continue;
         }
-        images.push((block.range.clone(), image_markdown(image, &name, &file, &target)));
+        images.push((block.range.clone(), image_markdown(image, block.kind, &name, &file, &target)));
     }
-
-    let missing = blocks.len() - images.len();
-    if missing > 0 {
-        let invalid = drawn.iter().filter(|d| **d == Drawn::Invalid).count();
+    if !missing.is_empty() {
         state.notify_nvim("nvim_notify", vec![
-            rmpv::Value::from(missing_message(missing, invalid)),
+            rmpv::Value::from(missing_message(&missing)),
             rmpv::Value::from(3), // vim.log.levels.WARN
             rmpv::Value::Map(vec![]),
         ]);
@@ -340,17 +442,26 @@ pub(crate) async fn embed(state: &AppState, work: &Path, content: &str, target: 
     if images.is_empty() { None } else { Some(replace_blocks(content, &images)) }
 }
 
-fn missing_message(missing: usize, invalid: usize) -> String {
-    let what = if missing == 1 { "1 WaveDrom diagram was".to_string() } else { format!("{} WaveDrom diagrams were", missing) };
-    let hint = if invalid == missing {
+/// missing: 描けなかった図の (種類, ソースの誤りか)
+fn missing_message(missing: &[(Kind, bool)]) -> String {
+    let kind = missing[0].0;
+    let name = if missing.iter().all(|m| m.0 == kind) { format!("{} ", kind.name()) } else { String::new() };
+    let what = match missing.len() {
+        1 => format!("1 {}diagram was", name),
+        n => format!("{} {}diagrams were", n, name),
+    };
+    let mut failed = missing.iter().filter(|m| !m.1).peekable();
+    let hint = if failed.peek().is_none() {
         "Check the source; the preview shows the error."
+    } else if failed.all(|m| m.0 == Kind::PlantUml) {
+        "Check PlantUML with :checkhealth md_preview, or open the preview to see the error."
     } else {
         "Open the preview, or install Chrome, Edge, Brave or Chromium to draw diagrams."
     };
     format!("[md-preview] {} exported as code. {}", what, hint)
 }
 
-fn image_markdown(image: &Image, name: &str, file: &Path, target: &Target) -> String {
+fn image_markdown(image: &Image, kind: Kind, name: &str, file: &Path, target: &Target) -> String {
     // Windows の \ は Markdown のエスケープになるので / にする
     // pandoc は %20 などを URL として読み替えるので、% もエスケープする
     let path = || file.to_string_lossy().replace('\\', "/").replace('%', "%25");
@@ -362,17 +473,18 @@ fn image_markdown(image: &Image, name: &str, file: &Path, target: &Target) -> St
         Target::Typst(dir) => (format!("{}/{}", dir, name), ""),
     };
     // pandoc は段落に画像だけがあると、代替テキストを図のキャプションとして表示する。空のコメントを続けて防ぐ
-    format!("![WaveDrom diagram](<{}>){}<!-- -->", url, attrs)
+    format!("![{} diagram](<{}>){}<!-- -->", kind.name(), url, attrs)
 }
 
-/// 文書の中の ```wavedrom ブロック
+/// 文書の中の図のブロック
 #[derive(Debug, PartialEq)]
 struct Block {
     range: Range<usize>,
+    kind: Kind,
     source: String,
 }
 
-/// プレビューと同じ読み方で ```wavedrom ブロックを探す
+/// プレビューと同じ読み方で、図のブロックを探す
 fn find_blocks(content: &str) -> Vec<Block> {
     // front matter の中は探さない。本文は改行をそろえて返されるので、行数で元の文書での位置を求める
     let (_, body) = markdown::extract_front_matter(content);
@@ -387,8 +499,9 @@ fn find_blocks(content: &str) -> Vec<Block> {
     for (event, range) in Parser::new_ext(&content[start..], markdown::parser_options()).into_offset_iter() {
         match event {
             // 言語名は最初の空白（タブを含む）まで（プレビューの HTML の class と同じ）
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if info.split_ascii_whitespace().next() == Some("wavedrom") => {
-                current = Some(Block { range: start + range.start..start + range.end, source: String::new() });
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                current = info.split_ascii_whitespace().next().and_then(Kind::from_lang)
+                    .map(|kind| Block { range: start + range.start..start + range.end, kind, source: String::new() });
             }
             Event::Text(text) => if let Some(block) = &mut current { block.source.push_str(&text); },
             Event::End(TagEnd::CodeBlock) => blocks.extend(current.take()),
@@ -473,11 +586,52 @@ mod tests {
     }
 
     #[test]
-    fn finds_only_wavedrom_blocks() {
+    fn finds_only_diagram_blocks() {
         let md = "---\nx: |\n  ```wavedrom\n  no\n  ```\n---\n# 日本語\n\n```wavedrom\n{ a: 'あ' }\n```\n\n\
-                  ```mermaid\nA\n```\n\n````md\n```wavedrom\nno\n```\n````\n\n`wavedrom`\n\n~~~wavedrom title\nb\n~~~\n";
+                  ```rust\nA\n```\n\n````md\n```wavedrom\nno\n```\n````\n\n`wavedrom`\n\n~~~wavedrom title\nb\n~~~\n";
         let sources: Vec<_> = find_blocks(md).into_iter().map(|b| b.source).collect();
         assert_eq!(sources, ["{ a: 'あ' }\n", "b\n"]);
+    }
+
+    #[test]
+    fn finds_every_kind_the_preview_draws() {
+        let md = "```mermaid\na\n```\n```plantuml\nb\n```\n```puml\nc\n```\n```wavedrom\nd\n```\n```Mermaid\ne\n```\n";
+        let kinds: Vec<_> = find_blocks(md).into_iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, [Kind::Mermaid, Kind::PlantUml, Kind::PlantUml, Kind::WaveDrom]);
+    }
+
+    #[test]
+    fn message_names_the_kind_and_the_cause() {
+        use Kind::*;
+        let has = |missing: &[(Kind, bool)], parts: &[&str]| {
+            let m = missing_message(missing);
+            assert!(parts.iter().all(|p| m.contains(p)), "{}", m);
+        };
+        has(&[(Mermaid, true)], &["1 Mermaid diagram was", "Check the source"]);
+        has(&[(Mermaid, false), (WaveDrom, false)], &["2 diagrams were", "install Chrome"]);
+        has(&[(PlantUml, false), (Mermaid, true)], &["2 diagrams were", ":checkhealth"]);
+        has(&[(PlantUml, false), (Mermaid, false)], &["install Chrome"]);
+    }
+
+    #[tokio::test]
+    async fn prepares_plantuml_like_the_preview() {
+        let (state, _rx) = state(false);
+        let blocks = find_blocks("```puml\nA -> B\n```\n\n```mermaid\n \n```\n");
+        // plantuml が無い / 空の図
+        assert_eq!(prepare(&state, &blocks).await, [Err(Drawn::Failed), Err(Drawn::Invalid)]);
+        // サーバーを設定しているときは、ローカルの plantuml を使わない
+        *state.plantuml_path.write().await = Some("/nonexistent/plantuml".into());
+        *state.plantuml_server.write().await = "http://localhost:9/plantuml/".into();
+        let url = plantuml::server_url("http://localhost:9/plantuml/", "A -> B\n");
+        assert_eq!(prepare(&state, &blocks).await[0], Ok(Source::SvgUrl(url)));
+    }
+
+    #[test]
+    fn waits_longer_for_many_mermaid_diagrams() {
+        let jobs = DiagramJobs::default();
+        let timeout = |sources| jobs.add(sources, 1).unwrap().0.timeout;
+        assert_eq!(timeout(vec![Source::Wavedrom("x".into()); 20]), TIMEOUT);
+        assert_eq!(timeout(vec![Source::Mermaid("x".into()); 20]), TIMEOUT + Duration::from_secs(10));
     }
 
     #[test]
@@ -517,8 +671,8 @@ mod tests {
     fn escapes_percent_signs_only_for_pandoc() {
         let image = Image { png: Vec::new(), width: 1 };
         let file = Path::new("/a%20b/d.png");
-        assert!(image_markdown(&image, "d.png", file, &Target::PandocFile).contains("(</a%2520b/d.png>)"));
-        assert!(image_markdown(&image, "d.png", file, &Target::Typst("/a%20b".into())).contains("(</a%20b/d.png>)"));
+        assert!(image_markdown(&image, Kind::WaveDrom, "d.png", file, &Target::PandocFile).contains("(</a%2520b/d.png>)"));
+        assert!(image_markdown(&image, Kind::WaveDrom, "d.png", file, &Target::Typst("/a%20b".into())).contains("(</a%20b/d.png>)"));
     }
 
     #[test]
@@ -550,7 +704,7 @@ mod tests {
             diagrams_result(Query(JobParams { job: job.into() }), State(state.clone()), Bytes::from(body.to_string()))
         };
         assert_eq!(post("unknown", "[{}]").await, StatusCode::NOT_FOUND);
-        let (ticket, rx) = state.diagram_jobs.add(vec!["</script>".into()], 1).unwrap();
+        let (ticket, rx) = state.diagram_jobs.add(vec![Source::Wavedrom("</script>".into())], 1).unwrap();
         assert_eq!(ticket.id.len(), 32);
         assert_eq!(post(&ticket.id, "[]").await, StatusCode::BAD_REQUEST);
         assert_eq!(post(&ticket.id, "[{\"invalid\":true}]").await, StatusCode::NO_CONTENT);
@@ -558,7 +712,7 @@ mod tests {
         assert_eq!(rx.await.unwrap(), [Drawn::Invalid]);
 
         // 待つのをやめたジョブには、ソースも渡さず、結果も受け取らない
-        let (ticket, _rx) = state.diagram_jobs.add(vec!["x".into()], 1).unwrap();
+        let (ticket, _rx) = state.diagram_jobs.add(vec![Source::Wavedrom("x".into())], 1).unwrap();
         let id = ticket.id.clone();
         drop(ticket);
         assert_eq!(post(&id, "[{}]").await, StatusCode::NOT_FOUND);
@@ -574,7 +728,7 @@ mod tests {
         };
         let ok = |pixels| serde_json::json!({ "png": STANDARD.encode(png(pixels)), "width": 200 });
         let none = serde_json::json!({});
-        let sources = || vec!["a".to_string(), "b".to_string()];
+        let sources = || vec![Source::Wavedrom("a".into()), Source::Wavedrom("b".into())];
 
         // 描けなかった図だけを、次のタブの結果で補う。すべて揃ったら、残りのタブは待たない
         let (ticket, rx) = state.diagram_jobs.add(sources(), 3).unwrap();
@@ -597,7 +751,7 @@ mod tests {
     #[tokio::test]
     async fn keeps_what_arrived_before_the_timeout() {
         let (state, _rx) = state(false);
-        let (ticket, mut rx) = state.diagram_jobs.add(vec!["a".into(), "b".into()], 2).unwrap();
+        let (ticket, mut rx) = state.diagram_jobs.add(vec![Source::Wavedrom("a".into()), Source::Wavedrom("b".into())], 2).unwrap();
         let params = Query(JobParams { job: ticket.id.clone() });
         diagrams_result(params, State(state.clone()), Bytes::from(r#"[{"invalid":true},{}]"#)).await;
         assert_eq!(ticket.wait(&mut rx).await.unwrap(), [Drawn::Invalid, Drawn::Failed]);
@@ -641,7 +795,7 @@ mod tests {
 
         let (local, mut nvim) = state(false);
         let mut tab = local.tx.subscribe();
-        assert_eq!(embed(&local, &work, "```mermaid\na\n```\n", Target::PandocFile).await, None);
+        assert_eq!(embed(&local, &work, "```rust\na\n```\n", Target::PandocFile).await, None);
         assert!(tab.try_recv().is_err() && nvim.try_recv().is_err());
     }
 }
