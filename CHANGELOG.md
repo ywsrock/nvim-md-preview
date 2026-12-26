@@ -2,16 +2,12 @@
 
 All notable changes are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-### Added
-- Syntax highlighting for Verilog and SystemVerilog, in code blocks (`verilog`, `systemverilog`, `sv`, `svh`, `v`) and when previewing `.v` / `.sv` files. (#49)
-
 ## [0.11.0] - 2026-12-27
 
 ### Added
 - WaveDrom diagrams in ` ```wavedrom ` blocks: timing diagrams (`signal`), bit fields (`reg`) and logic circuits (`assign`), with the same full-screen view as Mermaid. WaveDrom is built into the binary (about 40 KB) and loaded only when a document uses it. Sources are read as JSON5 and never run as JavaScript, so diagrams written with JavaScript expressions are shown as code with an error. (#48)
 - WaveDrom diagrams in DOCX, HTML, EPUB and Typst PDF exports, as images. They are drawn by the open preview, or in the background by Chrome, Edge, Brave or Chromium when no preview is open. Diagrams that cannot be drawn are exported as code, with a message. (#48)
+- Syntax highlighting for Verilog and SystemVerilog, in code blocks (`verilog`, `systemverilog`, `sv`, `svh`, `v`) and when previewing `.v` / `.sv` files. (#49)
 
 ### Fixed
 - Temporary files, including a copy of the document, stayed on disk when Neovim was closed during an export. The next export now removes them once they are a day old.
