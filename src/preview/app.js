@@ -155,6 +155,13 @@ async function renderAllWavedrom() {
 }
 
 // ── Code: syntax highlight + lang badge + copy button ────────
+// Verilog は highlight.js の標準の言語に入っていないので、別のファイルで読み込んでいる
+const verilog = window.hljs?.getLanguage('verilog');
+if (verilog) {
+  window.hljs.registerAliases('systemverilog', { languageName: 'verilog' });
+  verilog.disableAutodetect = true;  // 言語名のないコードの自動判定は変えない
+}
+
 function attachCodeFeatures(root) {
   root.querySelectorAll('.code-wrap').forEach(wrap => {
     const pre  = wrap.querySelector('pre');

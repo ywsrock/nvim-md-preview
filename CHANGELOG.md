@@ -2,6 +2,11 @@
 
 All notable changes are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Syntax highlighting for Verilog and SystemVerilog, in code blocks (`verilog`, `systemverilog`, `sv`, `svh`, `v`) and when previewing `.v` / `.sv` files. (#49)
+
 ## [0.11.0] - 2026-12-27
 
 ### Added
