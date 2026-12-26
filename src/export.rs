@@ -83,9 +83,12 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
     }
 
     // 変換ツールにはファイルで渡す。同時実行で衝突しないよう一意な名前にする
-    let work = std::env::temp_dir().join(format!("nvim-md-preview-{}-{}", std::process::id(), unique_id()));
+    let temp = std::env::temp_dir();
+    let work = temp.join(format!("nvim-md-preview-{}-{}", std::process::id(), unique_id()));
     tokio::fs::create_dir_all(&work).await
         .map_err(|e| format!("{}: {}", "Failed to create a temporary directory", e))?;
+    // 出力の途中で Neovim が終了すると、作業ディレクトリ（文書の写しを含む）が残る。次の出力のついでに片付ける
+    tokio::task::spawn_blocking(move || remove_stale_work_dirs(&temp, STALE_AFTER));
 
     let browser = state.browser_path.read().await.clone();
     let pdf_engine = state.export_opts.read().await.pdf_engine.clone();
@@ -133,6 +136,29 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     result.map(|data| (data, filename))
+}
+
+/// 作業ディレクトリを、使われていないとみなすまでの時間。出力はふつう数分で終わるが、
+/// pandoc と Typst には時間切れがなく、途中で PC がスリープすることもあるので、長めにとる
+/// （作ったプロセスが動いているかは調べない。番号は使い回され、コンテナの中とは番号が違うため）
+const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// 前の出力が残した作業ディレクトリ（nvim-md-preview-<プロセス ID>-<unique_id>）を消す。失敗しても無視する
+fn remove_stale_work_dirs(temp: &Path, older_than: std::time::Duration) {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str()
+            .and_then(|n| n.strip_prefix("nvim-md-preview-"))
+            .and_then(|n| n.split_once('-'))
+            .is_some_and(|(pid, id)| is_number(pid) && is_number(id));
+        // metadata はリンクをたどらないので、リンクは対象にならない
+        let Some(meta) = entry.metadata().ok().filter(|m| ours && m.is_dir()) else { continue; };
+        let age = meta.modified().ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|age| age >= older_than) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 pub(crate) fn unique_id() -> u128 {
@@ -453,6 +479,27 @@ pub(crate) fn error_response(msg: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removes_only_old_work_dirs() {
+        let temp = std::env::temp_dir().join(format!("mdp-stale-test-{}", std::process::id()));
+        let work = temp.join("nvim-md-preview-12-345");
+        let others = ["nvim-md-preview-12", "nvim-md-preview-notes-1", "nvim-md-preview-12-345-x", "other-12-345"];
+        std::fs::create_dir_all(work.join("browser-profile")).unwrap();
+        std::fs::write(work.join("input.md"), "x").unwrap();
+        for name in others { std::fs::create_dir(temp.join(name)).unwrap(); }
+        std::fs::write(temp.join("nvim-md-preview-12-346"), "a file").unwrap();
+
+        // 作ったばかりのもの（ほかの Neovim が出力中かもしれない）は残す
+        remove_stale_work_dirs(&temp, STALE_AFTER);
+        assert!(work.join("input.md").exists());
+
+        remove_stale_work_dirs(&temp, std::time::Duration::ZERO);
+        assert!(!work.exists());
+        assert!(others.iter().all(|name| temp.join(name).is_dir()));
+        assert!(temp.join("nvim-md-preview-12-346").is_file());
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
 
     #[test]
     fn typst_source_changes_only_with_diagrams() {

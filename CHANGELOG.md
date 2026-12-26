@@ -9,6 +9,7 @@ All notable changes are documented here. This project follows [Semantic Versioni
 - WaveDrom diagrams in DOCX, HTML, EPUB and Typst PDF exports, as images. They are drawn by the open preview, or in the background by Chrome, Edge, Brave or Chromium when no preview is open. Diagrams that cannot be drawn are exported as code, with a message. (#48)
 
 ### Fixed
+- Temporary files, including a copy of the document, stayed on disk when Neovim was closed during an export. The next export now removes them once they are a day old.
 - Git changes that arrived while a diagram was still being drawn were not marked until the next edit.
 - The preview stopped updating when the document had inline HTML code with a diagram language, such as `<code class="language-mermaid">`.
 - A diagram added or edited while slides were open stayed at "Rendering…" until you changed slides.
