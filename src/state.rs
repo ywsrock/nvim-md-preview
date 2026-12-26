@@ -80,7 +80,7 @@ impl Access {
     pub fn origin(&self, port: u16) -> String {
         let host = match self.host.as_str() {
             // すべてのアドレスで待ち受けている
-            "" | "0.0.0.0" => "127.0.0.1".to_string(),
+            "0.0.0.0" => "127.0.0.1".to_string(),
             "::" => "[::1]".to_string(),
             h if h.contains(':') => format!("[{}]", h),
             h => h.to_string(),

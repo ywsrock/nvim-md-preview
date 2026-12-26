@@ -214,6 +214,9 @@ for (const [name, host] of Object.entries(HOSTS)) {
     // プレビューを開く前なので、画面なしのブラウザが描く
     await exportAs(p, "docx");
     expect(recorded("input.md")).toContain("nvim-md-preview-diagram-1.png");
+    // 起動した後に設定が変わっても、待ち受けているアドレスのまま
+    p.send(":lua require('md_preview').config.host = '192.0.2.1'<CR>");
+    await expect.poll(() => p.expr("luaeval(\"require('md_preview').config.host\")")).toBe("192.0.2.1");
     await page.goto(p.expr("luaeval(\"require('md_preview')._url()\")"));
     await expect(page.locator("#content .wavedrom-block img")).toBeVisible();
     const messages = p.expr("execute('messages')");

@@ -102,6 +102,7 @@ local state = {
   actual_port  = nil,  -- サーバーが実際に使用しているポート（ポート競合時に変わる）
   update_timer = nil,  -- デバウンス用タイマー
   token        = nil,  -- LAN 公開時のアクセストークン
+  host         = nil,  -- 起動したサーバーが待ち受けているアドレス（設定は起動後に変わることがある）
   git_base     = {},   -- バッファごとの HEAD の内容（false = Git 管理外）
   attached     = {},   -- nvim_buf_attach 済みのバッファ（二重登録防止）
 }
@@ -205,7 +206,7 @@ end
 --- line 行目のタスクを checked にする。ブラウザが表示している版（buf, tick）が、
 --- 最後に送った版で、かつ今のバッファと同じ内容のときだけ書き換える（古い表示で別の行を書き換えないため）
 function M._toggle_task(line, checked, buf, tick)
-  if not M.config.task_toggle or not M._is_loopback(M.config.host) then return end
+  if not M.config.task_toggle or not M._is_loopback(M._host()) then return end
   local function refuse(msg)
     vim.notify("[md-preview] " .. msg, vim.log.levels.WARN)
     M._log("task toggle refused: %s", msg)
@@ -499,7 +500,7 @@ local function send_export_config()
     custom_css = custom_css,
     wiki_links = M.config.wiki_links,
     browser_keys = M.config.browser_keys,
-    task_toggle = M.config.task_toggle and M._is_loopback(M.config.host),
+    task_toggle = M.config.task_toggle and M._is_loopback(M._host()),
     cursor_highlight = M.config.cursor_highlight,
     export_formats = M.config.export.formats,
     plantuml_path = M._find_plantuml() or "",
@@ -579,10 +580,15 @@ function M._log(fmt, ...)
   f:close()
 end
 
---- この PC のブラウザからつなぐ URL の先頭（host の設定に合わせる。バイナリの Access::origin と同じ決め方）
+--- 待ち受けるアドレスの設定。"[::1]" のような角かっこ付きの IPv6 は、かっこを外す
+function M._host()
+  return M.config.host:match("^%[(.*)%]$") or M.config.host
+end
+
+--- この PC のブラウザからつなぐ URL の先頭（待ち受けているアドレスに合わせる。バイナリの Access::origin と同じ決め方）
 function M._origin(port)
-  local host = M.config.host
-  if host == "" or host == "0.0.0.0" then
+  local host = state.host or M._host()
+  if host == "0.0.0.0" then
     host = "127.0.0.1"  -- すべてのアドレスで待ち受けている
   elseif host == "::" then
     host = "[::1]"
@@ -619,11 +625,12 @@ local function start_binary()
   local cmd = {
     M.config.binary,
     tostring(M.config.port),
-    M.config.host,
+    M._host(),
   }
+  state.host = M._host()
   state.token = nil
   state.actual_port = nil
-  if not M._is_loopback(M.config.host) then
+  if not M._is_loopback(state.host) then
     state.token = M._random_token()
     table.insert(cmd, state.token)
   end
@@ -770,8 +777,7 @@ function M._on_ready(port)
   local url = M._url() or string.format("%s/?instance=%s", M._origin(port), state.instance)
   if state.token then
     -- アドレスを指定しているときは、そのアドレスでしかつながらない
-    local host = M.config.host
-    local all = host == "" or host == "0.0.0.0" or host == "::"
+    local all = state.host == "0.0.0.0" or state.host == "::"
     local origins = all and vim.tbl_map(function(ip)
       return string.format("http://%s:%d", ip, port)
     end, M._lan_addresses()) or { M._origin(port) }

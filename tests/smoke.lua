@@ -176,6 +176,7 @@ do
     ["localhost"] = "http://localhost:9876",
     ["::1"] = "http://[::1]:9876",
     ["::"] = "http://[::1]:9876",
+    ["[::1]"] = "http://[::1]:9876",
   }) do
     md.config.host = host
     check(md._origin(9876) == want, host .. " の URL が違う: " .. md._origin(9876))
