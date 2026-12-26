@@ -162,6 +162,12 @@ async function renderWavedromBlock(block) {
     // 印刷（PDF）で図が欠けないよう、読み込みを待ってから次へ進む
     await loaded;
     wrap.replaceChildren(img);
+    const btn = document.createElement('button');
+    btn.className = 'mermaid-expand-btn';
+    btn.title = 'Full screen';
+    btn.innerHTML = EXPAND_SVG;
+    btn.addEventListener('click', () => openOverlayImage(img));
+    block.prepend(btn);
   } catch (e) {
     block.classList.add('wavedrom-errored');
     wrap.innerHTML = `<pre class="wavedrom-source"></pre><div class="wavedrom-error"></div>`;
@@ -387,10 +393,22 @@ function openOverlay(svgHtml) {
   updateOverlayFit(); updateOverlayFitBtns();
 }
 
+// WaveDrom の図は、中の CSS がページに影響しないよう img のまま拡大する
+function openOverlayImage(img) {
+  ovSvgSource = decodeURIComponent(img.src.slice(img.src.indexOf(',') + 1));
+  const copy = img.cloneNode();
+  copy.draggable = false;  // ドラッグで動かせるように、画像のドラッグを止める
+  ovInner.replaceChildren(copy);
+  overlay.classList.add('active');
+  ovBaseW = img.naturalWidth; ovBaseH = img.naturalHeight;
+  ovZoom = 1; ovFitMode = 'width';
+  updateOverlayFit(); updateOverlayFitBtns();
+}
+
 function closeOverlay() { overlay.classList.remove('active'); ovInner.innerHTML = ''; }
 
 function applyOverlayZoom() {
-  const svg = ovInner.querySelector('svg');
+  const svg = ovInner.querySelector('svg,img');
   if (!svg || !ovBaseW || !ovBaseH) return;
   svg.setAttribute('width',  String(Math.max(1, Math.round(ovBaseW * ovZoom))));
   svg.setAttribute('height', String(Math.max(1, Math.round(ovBaseH * ovZoom))));

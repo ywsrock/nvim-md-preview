@@ -5,7 +5,7 @@ All notable changes are documented here. This project follows [Semantic Versioni
 ## [Unreleased]
 
 ### Added
-- WaveDrom diagrams in ` ```wavedrom ` blocks: timing diagrams (`signal`), bit fields (`reg`) and logic circuits (`assign`). WaveDrom is built into the binary (about 40 KB) and loaded only when a document uses it. Sources are read as JSON5 and never run as JavaScript, so diagrams written with JavaScript expressions are shown as code with an error. (#48)
+- WaveDrom diagrams in ` ```wavedrom ` blocks: timing diagrams (`signal`), bit fields (`reg`) and logic circuits (`assign`), with the same full-screen view as Mermaid. WaveDrom is built into the binary (about 40 KB) and loaded only when a document uses it. Sources are read as JSON5 and never run as JavaScript, so diagrams written with JavaScript expressions are shown as code with an error. (#48)
 
 ### Fixed
 - Git changes that arrived while a diagram was still being drawn were not marked until the next edit.

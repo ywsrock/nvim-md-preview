@@ -314,22 +314,41 @@ test("scrolls wide WaveDrom diagrams and fits them in slides", async ({ page }) 
   await expect(block.locator("img")).toBeVisible();
   const size = await block.evaluate((el) => {
     const img = el.querySelector("img");
-    return { box: el.clientWidth, scroll: el.scrollWidth, shown: img.clientWidth, natural: img.naturalWidth };
+    const wrap = el.querySelector(".wavedrom-wrap");
+    return { box: wrap.clientWidth, scroll: wrap.scrollWidth, shown: img.clientWidth, natural: img.naturalWidth };
   });
   expect(size.shown).toBe(size.natural);
   expect(size.scroll).toBeGreaterThan(size.box);
-  // 追加した図は Git 差分の色が付くが、台紙は白いままで、図の端まで届く
+  // 追加した図は Git 差分の色が付くが、台紙は白いまま
   await expect(block).toHaveClass(/diff-add/);
-  const sheet = await block.locator(".wavedrom-wrap").evaluate((el) =>
-    ({ bg: getComputedStyle(el).backgroundColor, width: el.offsetWidth }));
-  expect(sheet.bg).toBe("rgb(255, 255, 255)");
-  expect(sheet.width).toBeGreaterThanOrEqual(size.natural);
+  await expect(block.locator(".wavedrom-wrap")).toHaveCSS("background-color", "rgb(255, 255, 255)");
 
   await page.locator("#slidesBtn").click();
   await page.keyboard.press("End");
-  const slide = page.locator("#slideBody .wavedrom-block");
+  const slide = page.locator("#slideBody .wavedrom-wrap");
   await expect(slide.locator("img")).toBeVisible();
   expect(await slide.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("opens WaveDrom diagrams full screen with zoom and SVG export", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  addWavedrom(pv, WAVE);
+  const block = page.locator("#content .wavedrom-block");
+  await block.locator("img").hover();
+  await block.getByTitle("Full screen").click();
+  const img = page.locator("#overlay.active #overlay-panzoom-inner img");
+  await expect(img).toBeVisible();
+  const width = async () => (await img.boundingBox())?.width ?? 0;
+  const fit = await width();
+  expect(fit).toBeGreaterThan(await img.evaluate((el) => el.naturalWidth));
+  await page.locator("#ovZoomIn").click();
+  expect(await width()).toBeGreaterThan(fit * 1.1);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#ovExport").click()]);
+  expect(fs.readFileSync(await download.path(), "utf8")).toMatch(/^<svg[\s\S]*clk/);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#overlay")).toBeHidden();
 });
 
 test("opens its own server and refuses a URL meant for another preview", async ({ page }) => {

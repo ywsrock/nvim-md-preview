@@ -154,10 +154,11 @@ body.print-slides #content{max-width:none;margin:0;padding:0}
 .plantuml-block .plantuml-source{margin:0;border:0;border-radius:0}
 .plantuml-block .plantuml-error{padding:.6rem 1rem;font-size:.85rem;color:var(--err-fg);border-top:1px solid var(--stroke)}
 /* wavedrom: 白い台紙に載せる。横に長い波形は、縮めると文字が読めないので横にスクロールする */
-.wavedrom-block{margin:1em 0;border:1px solid var(--stroke);border-radius:8px;overflow:auto}
-.wavedrom-block .wavedrom-wrap{padding:1rem}
-/* 台紙は内側に付ける（外側だと Git 差分の背景色に負けて、ダークテーマで線が見えなくなる）。幅は図に合わせて広げる */
-.wavedrom-block.wavedrom-rendered:not(.wavedrom-errored) .wavedrom-wrap{background:#fff;box-sizing:border-box;width:fit-content;min-width:100%}
+.wavedrom-block{position:relative;margin:1em 0;border:1px solid var(--stroke);border-radius:8px;overflow:hidden}
+.wavedrom-block .wavedrom-wrap{padding:1rem;overflow:auto}
+#slideBody .wavedrom-block .mermaid-expand-btn{display:none}
+/* 台紙は内側に付ける（外側だと Git 差分の背景色に負けて、ダークテーマで線が見えなくなる） */
+.wavedrom-block.wavedrom-rendered:not(.wavedrom-errored) .wavedrom-wrap{background:#fff}
 :is(#content,#slideBody) .wavedrom-block img{display:block;margin:0 auto;max-width:none;height:auto}
 .wavedrom-block.wavedrom-errored .wavedrom-wrap{padding:0}
 .wavedrom-block .wavedrom-source{margin:0;border:0;border-radius:0}
@@ -169,12 +170,12 @@ body.print-slides #content{max-width:none;margin:0;padding:0}
   border-radius:10px;background:var(--panel);overflow:hidden;min-height:60px}
 .mermaid-block .mermaid-svg-wrap{padding:1rem;display:flex;justify-content:center;overflow:auto}
 .mermaid-block .mermaid-svg-wrap svg{max-width:100%;height:auto}
-.mermaid-block .mermaid-expand-btn{position:absolute;top:8px;right:8px;z-index:2;
+:is(.mermaid-block,.wavedrom-block) .mermaid-expand-btn{position:absolute;top:8px;right:8px;z-index:2;
   width:32px;height:32px;display:flex;align-items:center;justify-content:center;
   background:var(--panel);border:1px solid var(--stroke);border-radius:6px;
   cursor:pointer;opacity:0;transition:opacity .2s;color:var(--fg-muted)}
-.mermaid-block:hover .mermaid-expand-btn{opacity:1}
-.mermaid-block .mermaid-expand-btn:hover{color:var(--fg);background:rgba(127,127,127,.1)}
+:is(.mermaid-block,.wavedrom-block):hover .mermaid-expand-btn{opacity:1}
+:is(.mermaid-block,.wavedrom-block) .mermaid-expand-btn:hover{color:var(--fg);background:rgba(127,127,127,.1)}
 .mermaid-block .mermaid-error{padding:.6rem 1rem;font-size:.85rem;color:var(--err-fg);
   background:var(--err-bg);border:1px solid var(--err-border);border-radius:6px;margin:.5rem}
 .mermaid-block :where(.error,.error-icon,.error-text,.errorText){display:none !important}
@@ -192,6 +193,7 @@ body.print-slides #content{max-width:none;margin:0;padding:0}
   width:max-content;height:max-content}
 #overlay-panzoom.dragging{cursor:grabbing}
 #overlay-panzoom-inner svg{display:block}
+#overlay-panzoom-inner img{display:block;max-width:none;background:#fff}
 @media(max-width:768px){#content{padding:1rem 1rem 3rem}}
 /* Export メニュー */
 .export-item{display:block;width:100%;text-align:left;padding:.5rem .9rem;
