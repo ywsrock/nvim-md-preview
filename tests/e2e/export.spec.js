@@ -155,6 +155,24 @@ test("uses a headless browser when no preview is open", async () => {
   expect(pngSize(path.join(tools, "nvim-md-preview-diagram-1.png")).width).toBeGreaterThan(100);
 });
 
+test("stops a browser started by a wrapper script", async () => {
+  // exec しないスクリプトなので、スクリプトを止めてもブラウザ本体は止まらない
+  const wrapper = path.join(tools, "browser");
+  fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$@" > "${tools}/browser-args"\n"${process.env.MDP_TEST_BROWSER || chromium.executablePath()}" "$@"\n`);
+  fs.chmodSync(wrapper, 0o755);
+  const p = await start(`# T\n\n${block(SIGNAL)}\n`, { browser_path: wrapper });
+  await openDoc(p);
+  await exportAs(p, "docx");
+  expect(recorded("input.md")).toContain("nvim-md-preview-diagram-1.png");
+  const work = path.dirname(recorded("browser-args").match(/--user-data-dir=(.+)/)[1]);
+  expect(path.basename(work)).toMatch(/^nvim-md-preview-\d+-\d+$/);
+  const running = () => {
+    try { return execFileSync("pgrep", ["-f", path.basename(work)], { encoding: "utf8" }).trim(); } catch { return ""; }
+  };
+  await expect.poll(running).toBe("");
+  expect(fs.existsSync(work)).toBe(false);
+});
+
 test("uses only the headless browser in LAN mode", async ({ page }) => {
   const p = await start(`# T\n\n${block(SIGNAL)}\n`,
     { browser_path: process.env.MDP_TEST_BROWSER || chromium.executablePath() }, { host: "0.0.0.0" });

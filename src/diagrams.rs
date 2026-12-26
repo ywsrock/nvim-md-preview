@@ -262,12 +262,35 @@ async fn draw_with_browser(state: &AppState, browser: &Path, work: &Path, source
             // 結果を返す前に終了した
             _ = child.wait() => None,
         };
-        let _ = child.kill().await;
+        stop_browser(&mut child, work).await;
         if let Some(result) = result {
             return result;
         }
     }
     None
+}
+
+/// ブラウザを止める。browser_path が起動用のスクリプトだと、child を止めるだけではブラウザ本体が残る
+/// （プロセスグループを分けると、Neovim が終了するときにサーバーと一緒に止まらなくなるので、分けない）
+async fn stop_browser(child: &mut tokio::process::Child, work: &Path) {
+    let mut cmd = if cfg!(windows) {
+        let mut cmd = tokio::process::Command::new("taskkill");
+        cmd.args(["/T", "/F", "/PID"]).arg(child.id().unwrap_or(0).to_string());
+        cmd
+    } else {
+        // 作業ディレクトリの名前は出力ごとに違い、ブラウザの引数（--user-data-dir）に入っている
+        let mut cmd = tokio::process::Command::new("pkill");
+        cmd.args(["-KILL", "-f"]).arg(work.file_name().unwrap_or(work.as_os_str()));
+        cmd
+    };
+    // 終了済みの child の ID は使わない（別のプロセスの番号になっているかもしれない）
+    if !cfg!(windows) || child.id().is_some() {
+        let _ = cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status().await;
+    }
+    let _ = child.kill().await;
 }
 
 // ── Markdown の差し替え ───────────────────────────────────────
@@ -330,7 +353,8 @@ fn missing_message(missing: usize, invalid: usize) -> String {
 
 fn image_markdown(image: &Image, name: &str, file: &Path, target: &Target) -> String {
     // Windows の \ は Markdown のエスケープになるので / にする
-    let path = || file.to_string_lossy().replace('\\', "/");
+    // pandoc は %20 などを URL として読み替えるので、% もエスケープする
+    let path = || file.to_string_lossy().replace('\\', "/").replace('%', "%25");
     let width = format!("{{width={}px}}", image.width);
     let (url, attrs) = match target {
         Target::PandocFile => (path(), ""),
@@ -378,8 +402,11 @@ fn find_blocks(content: &str) -> Vec<Block> {
 /// 指定した範囲を画像に差し替える。画像が独立した段落になるよう、前後に文があれば空行を入れる
 fn replace_blocks(content: &str, images: &[(Range<usize>, String)]) -> String {
     let newline = if content.contains("\r\n") { "\r\n" } else { "\n" };
-    // 引用の > と字下げだけの行は、空行とみなす
-    let is_blank = |line: &str| line.chars().all(|c| c.is_whitespace() || c == '>');
+    // 図と同じ深さの引用の > と、字下げだけの行は、空行とみなす。それより深い > は、新しい引用の始まり
+    let is_blank = |line: &str, prefix: &str| {
+        let depth = prefix.matches('>').count();
+        line.chars().filter(|c| !c.is_whitespace()).all(|c| c == '>') && line.matches('>').count() <= depth
+    };
     let mut out = String::with_capacity(content.len());
     let mut pos = 0;
     // 直前の図の後ろに空行を入れた行（続けて図が来たときに、空行を 2 つ入れない）
@@ -393,13 +420,13 @@ fn replace_blocks(content: &str, images: &[(Range<usize>, String)]) -> String {
         out.push_str(&content[pos..range.start]);
         let before = content[..line_start].lines().next_back().unwrap_or("");
         // リストの記号（"- " など）と同じ行で始まるブロックは、もう段落の先頭にある
-        if is_blank(prefix) && !is_blank(before) && separated != Some(line_start) {
+        if is_blank(prefix, prefix) && !is_blank(before, prefix) && separated != Some(line_start) {
             out.push_str(newline);
             out.push_str(prefix);
         }
         out.push_str(image);
         let after = content[end..].lines().nth(1).unwrap_or("");
-        if !is_blank(after) {
+        if !is_blank(after, prefix) {
             out.push_str(newline);
             // 引用の中なら > を残し、リストの記号は字下げに置き換える
             let blank: String = prefix.chars().map(|c| if c.is_whitespace() || c == '>' { c } else { ' ' }).collect();
@@ -478,6 +505,21 @@ mod tests {
         assert_eq!(replaced("- ```wavedrom\n  x\n  ```\n  b\n"), "- IMG1\n\n  b\n");
         assert_eq!(replaced("> a\n> ```wavedrom\n> x\n> ```\n> b\n"), "> a\n> \n> IMG1\n>\n> b\n");
         assert_eq!(replaced("> - a\n>\n>   ```wavedrom\n>   x\n>   ```\n"), "> - a\n>\n>   IMG1\n");
+    }
+
+    #[test]
+    fn separates_a_quote_that_starts_with_an_empty_line() {
+        assert_eq!(replaced("```wavedrom\nx\n```\n>\n> q\n"), "IMG1\n\n>\n> q\n");
+        assert_eq!(replaced("> ```wavedrom\n> x\n> ```\n> >\n> > q\n"), "> IMG1\n>\n> >\n> > q\n");
+        assert_eq!(replaced("> ```wavedrom\n> x\n> ```\n>\n> q\n"), "> IMG1\n>\n> q\n");
+    }
+
+    #[test]
+    fn escapes_percent_signs_only_for_pandoc() {
+        let image = Image { png: Vec::new(), width: 1 };
+        let file = Path::new("/a%20b/d.png");
+        assert!(image_markdown(&image, "d.png", file, &Target::PandocFile).contains("(</a%2520b/d.png>)"));
+        assert!(image_markdown(&image, "d.png", file, &Target::Typst("/a%20b".into())).contains("(</a%20b/d.png>)"));
     }
 
     #[test]

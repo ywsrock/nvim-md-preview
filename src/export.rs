@@ -127,7 +127,11 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
         convert_with_pandoc(&pandoc_bin, &work, ext, base_dir.as_ref(), &opts).await
     };
 
-    let _ = tokio::fs::remove_dir_all(&work).await;
+    // 止めた直後のブラウザがまだ書き込んでいると、削除に失敗することがある
+    for _ in 0..10 {
+        if tokio::fs::remove_dir_all(&work).await.is_ok() || !work.exists() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     result.map(|data| (data, filename))
 }
 
