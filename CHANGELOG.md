@@ -13,7 +13,7 @@ All notable changes are documented here. This project follows [Semantic Versioni
 - The preview stopped updating when the document had inline HTML code with a diagram language, such as `<code class="language-mermaid">`.
 - A diagram added or edited while slides were open stayed at "Rendering…" until you changed slides.
 - An unchanged diagram right next to a changed paragraph was marked as changed.
-- With `host` set to a specific address, `localhost` or `::1`, the preview could open at an address the server was not listening on, and PDF export could fail. The address in `host` is now used, and only that address is shown for the LAN.
+- With `host` set to a specific address, `localhost` or `::1`, the preview could open at an address the server was not listening on, and PDF export could fail. The preview now opens at the address the server listens on, and only addresses that work are shown for the LAN.
 
 ## [0.10.0] - 2026-11-23
 

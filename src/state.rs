@@ -45,8 +45,8 @@ pub struct AppState {
     pub access: Access,
     /// 最新の差分表示メッセージ（後から接続したブラウザにも送る）
     pub latest_diff: Arc<RwLock<Option<String>>>,
-    /// 実際に待ち受けているポート（PDF をブラウザで印刷するときに /print を開くのに使う）
-    pub port: Arc<std::sync::atomic::AtomicU16>,
+    /// 画面なしのブラウザ（PDF の印刷と図の描画）がつなぐ URL（末尾の / なし）。待ち受けを始めるときに決まる
+    pub local_origin: std::sync::OnceLock<String>,
     /// PDF の印刷に使う Chromium 系ブラウザ（Neovim 側で探して送ってくる。無ければ Typst を使う）
     pub browser_path: Arc<RwLock<Option<PathBuf>>>,
     /// Typst のパッケージ（cmarker）を置いたディレクトリ。あればネットワークに取りに行かない
@@ -64,8 +64,6 @@ pub struct AppState {
 /// サーバーへのアクセス制御
 #[derive(Clone, Debug, Default)]
 pub struct Access {
-    /// 待ち受けるアドレス（設定の host）
-    pub host: String,
     /// LAN に公開している（0.0.0.0 などに bind）。false なら localhost 以外の Host を拒否する
     pub lan: bool,
     /// 設定されていれば全リクエストに必要（?token= か Cookie）
@@ -73,36 +71,6 @@ pub struct Access {
     /// このプレビューの ID（Neovim が環境変数 MD_PREVIEW_INSTANCE で渡す）。
     /// ブラウザで開く URL に ?instance= として付け、別のプレビューのサーバーにつながったことを見分ける
     pub instance: Option<String>,
-}
-
-impl Access {
-    /// この PC のブラウザからつなぐ URL（末尾の / なし）。Lua 側の M._origin と同じ決め方
-    pub fn origin(&self, port: u16) -> String {
-        let host = match self.host.as_str() {
-            // すべてのアドレスで待ち受けている
-            "0.0.0.0" => "127.0.0.1".to_string(),
-            "::" => "[::1]".to_string(),
-            h if h.contains(':') => format!("[{}]", h),
-            h => h.to_string(),
-        };
-        format!("http://{}:{}", host, port)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn origin_follows_the_listening_address() {
-        let origin = |host: &str| Access { host: host.into(), ..Default::default() }.origin(9876);
-        assert_eq!(origin("127.0.0.1"), "http://127.0.0.1:9876");
-        assert_eq!(origin("0.0.0.0"), "http://127.0.0.1:9876");
-        assert_eq!(origin("192.168.1.5"), "http://192.168.1.5:9876");
-        assert_eq!(origin("localhost"), "http://localhost:9876");
-        assert_eq!(origin("::1"), "http://[::1]:9876");
-        assert_eq!(origin("::"), "http://[::1]:9876");
-    }
 }
 
 /// エクスポート設定（PDF は Typst、それ以外は pandoc に反映する）
@@ -145,6 +113,10 @@ impl Default for ExportOptions {
 }
 
 impl AppState {
+    pub fn local_origin(&self) -> &str {
+        self.local_origin.get().map_or("", String::as_str)
+    }
+
     pub fn new(tx: HtmlSender, nvim_tx: mpsc::UnboundedSender<NvimNotify>, access: Access) -> Self {
         Self {
             tx,
@@ -168,7 +140,7 @@ impl AppState {
             )),
             access,
             latest_diff: Arc::new(RwLock::new(None)),
-            port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
+            local_origin: std::sync::OnceLock::new(),
             browser_path: Arc::new(RwLock::new(None)),
             typst_packages: Arc::new(RwLock::new(None)),
             plantuml_path: Arc::new(RwLock::new(None)),

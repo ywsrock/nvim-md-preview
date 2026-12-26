@@ -33,6 +33,9 @@ miniz_oxide = "0.8"
 base64 = "0.22"
 getrandom = "0.2"
 
+# "::" で待ち受けたときに IPv4 も受け付けるかを調べる（tokio が既に使っている）
+socket2 = "0.6"
+
 [profile.release]
 opt-level = "z"      # サイズ最優先（"s" より小さい）
 lto = "fat"          # リンク時最適化（最大限）

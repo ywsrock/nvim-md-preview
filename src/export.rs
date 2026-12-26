@@ -104,7 +104,7 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
         .map_err(|e| format!("{}: {}", "Failed to create a temporary file", e))?;
 
     let token = state.access.token.clone();
-    let origin = state.access.origin(state.port.load(std::sync::atomic::Ordering::Relaxed));
+    let origin = state.local_origin().to_string();
     let result = if format == "slides" {
         // スライドはブラウザでしか作れない（Typst には無い）
         match browser {
@@ -210,7 +210,7 @@ pub(crate) fn headless_browser(browser: &Path, work: &Path) -> tokio::process::C
 
 /// Chromium 系ブラウザを画面なしで起動し、/print を PDF に書き出す
 /// ふだん使っているブラウザに影響しないよう、一時ディレクトリのプロフィールで起動する
-/// origin: プレビューのサーバー（Access::origin）
+/// origin: プレビューのサーバー（AppState::local_origin）
 /// query: /print に付ける問い合わせ（"slides=1" ならスライドを 1 枚 1 ページで印刷する）
 pub(crate) async fn print_with_browser(browser: &Path, origin: &str, token: Option<&str>, work: &Path, query: &str) -> Result<Vec<u8>, String> {
     let pdf_path = work.join("output.pdf");
