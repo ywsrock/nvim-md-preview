@@ -1,3 +1,5 @@
+import { loadWavedrom, wavedromUri, loadImage } from './wavedrom.js';
+
 const mermaid = window.mermaid;
 
 // ── DOM refs ──────────────────────────────────────────────────
@@ -117,34 +119,6 @@ async function renderAllPlantuml() {
 }
 
 // ── WaveDrom ──────────────────────────────────────────────────
-// ライブラリは ```wavedrom が最初に出てきたときだけ読み込む（使わない文書の表示を重くしない）
-let wavedromLibs = null;
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = src;
-    s.onload = resolve;
-    s.onerror = () => { s.remove(); reject(new Error('Cannot load ' + src)); };
-    document.head.appendChild(s);
-  });
-}
-function loadWavedrom() {
-  wavedromLibs ??= Promise.all([loadScript('/lib/json5.min.js'), loadScript('/lib/wavedrom.min.js')])
-    .catch(e => { wavedromLibs = null; throw e; });  // 失敗したら次の描画で読み直す
-  return wavedromLibs;
-}
-
-// WaveJSON → SVG の文字列。
-// WaveDrom の eva() / evaSource() はソースを JavaScript として実行するので使わず、JSON5 として読む
-function wavedromSvg(source) {
-  const data = window.JSON5.parse(source);
-  if (![data?.signal, data?.assign, data?.reg].some(Array.isArray)) {
-    throw new Error('WaveDrom needs a "signal", "assign" or "reg" array');
-  }
-  const { renderAny, waveSkin, onml } = window.wavedrom;
-  return onml.stringify(renderAny(0, data, waveSkin));
-}
-
 async function renderWavedromBlock(block) {
   const source = decodeURIComponent(block.dataset.wavedromSource || '');
   const wrap = block.querySelector('.wavedrom-wrap');
@@ -153,16 +127,9 @@ async function renderWavedromBlock(block) {
   try {
     await loadWavedrom();
     libsLoaded = true;
-    // SVG の中の CSS（text{...} など）と id がページや他の図に影響しないよう、img で表示する
-    const img = new Image();
-    img.alt = 'WaveDrom diagram';
-    const loaded = new Promise((resolve, reject) => {
-      img.onload = resolve;
-      img.onerror = () => reject(new Error('Cannot draw this diagram'));
-    });
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(wavedromSvg(source));
     // 印刷（PDF）で図が欠けないよう、読み込みを待ってから次へ進む
-    await loaded;
+    const img = await loadImage(wavedromUri(source));
+    img.alt = 'WaveDrom diagram';
     wrap.replaceChildren(img);
     block.classList.remove('wavedrom-errored');
     const btn = document.createElement('button');
@@ -823,6 +790,16 @@ async function showContent(data) {
     await renderContent(data.html);
   }
 }
+function drawDiagrams(job) {
+  const frame = document.createElement('iframe');
+  // display:none にすると図の大きさを測れないブラウザがある
+  frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;height:600px;border:0';
+  frame.setAttribute('aria-hidden', 'true');
+  frame.tabIndex = -1;
+  frame.src = '/diagrams?job=' + encodeURIComponent(job);
+  document.body.appendChild(frame);
+  setTimeout(() => frame.remove(), 15000);
+}
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   wsConn = ws;
@@ -837,6 +814,8 @@ function connect() {
       else scrollToLine(data.line, data.total, data.sync !== false);
       return;
     }
+    // 出力に入れる図を描くよう頼まれた。画面の外の iframe で描き、結果は iframe からサーバーに送る
+    if (data.type === 'diagrams') { drawDiagrams(data.job); return; }
     if (data.type === 'diff') {
       diffState = data;
       applyDiffColors();

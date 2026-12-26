@@ -95,12 +95,8 @@ pub fn front_matter_line_count(front_matter: Option<&str>) -> usize {
     }
 }
 
-/// Markdown テキストを HTML 文字列に変換する
-///
-/// スクロール同期・クリックジャンプ用に、ブロック要素の直前（リスト項目と引用は直後）に
-/// `<span class="src-line" data-line="N"></span>` を埋め込む。N は 1 始まりの行番号で、
-/// `line_offset` を足して返す（front matter 分のずれを補正するため）。
-pub fn to_html(markdown: &str, line_offset: usize, opts: RenderOptions) -> String {
+/// プレビューで使う Markdown の拡張（出力用に図を探すときも同じ読み方をする）
+pub(crate) fn parser_options() -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_FOOTNOTES);
@@ -109,7 +105,15 @@ pub fn to_html(markdown: &str, line_offset: usize, opts: RenderOptions) -> Strin
     options.insert(Options::ENABLE_SMART_PUNCTUATION);
     // $...$ / $$...$$ を Markdown のエスケープ処理より先に数式として切り出す（\, や \{ が壊れないように）
     options.insert(Options::ENABLE_MATH);
+    options
+}
 
+/// Markdown テキストを HTML 文字列に変換する
+///
+/// スクロール同期・クリックジャンプ用に、ブロック要素の直前（リスト項目と引用は直後）に
+/// `<span class="src-line" data-line="N"></span>` を埋め込む。N は 1 始まりの行番号で、
+/// `line_offset` を足して返す（front matter 分のずれを補正するため）。
+pub fn to_html(markdown: &str, line_offset: usize, opts: RenderOptions) -> String {
     // バイトオフセット → 行番号 の変換表（各行の開始オフセット）
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(markdown.match_indices('\n').map(|(i, _)| i + 1))
@@ -133,7 +137,7 @@ pub fn to_html(markdown: &str, line_offset: usize, opts: RenderOptions) -> Strin
     // pulldown-cmark は "[" をリンク候補として別のテキストに分けるので、
     // 連続するテキストをまとめてから Wiki リンクを展開する
     let mut pending_text = String::new();
-    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(markdown, parser_options()).into_offset_iter() {
         if opts.wiki_links && !in_code {
             if let Event::Text(text) = &event {
                 pending_text.push_str(text);

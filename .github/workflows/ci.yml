@@ -112,11 +112,11 @@ jobs:
           cache: npm
           cache-dependency-path: tests/e2e/package-lock.json
 
-      - name: Install PlantUML
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends plantuml
+      - name: Install PlantUML and pandoc
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends plantuml pandoc
 
       - name: Check preview script syntax
-        run: node --check src/preview/app.js
+        run: for f in src/preview/*.js; do node --check "$f"; done
 
       - name: Install Playwright
         working-directory: tests/e2e

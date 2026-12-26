@@ -175,8 +175,10 @@ Open the table of contents with `t` and search with `/` or Ctrl+F. The current s
 
 `:MdPreviewExport pdf` writes a PDF next to your file that looks exactly like the preview: diagrams, math, callouts and highlighted code included. It prints the preview with the Chrome, Edge, Brave or Chromium already on your machine, in the background, with paper size, margins, font, a table of contents and numbered headings from your settings. DOCX, HTML and EPUB go through pandoc. Unsaved edits are included.
 
+WaveDrom diagrams are put into DOCX, HTML, EPUB and Typst PDFs as images. They are drawn by the open preview, or in the background by Chrome, Edge, Brave or Chromium when no preview is open. Without either, they are exported as code. Mermaid and PlantUML diagrams are exported as code in these formats.
+
 > [!NOTE]
-> Without one of those browsers, PDFs are made with Typst instead (`:checkhealth md_preview` tells you which one is used). Typst output supports custom templates, but does not render Mermaid or WaveDrom diagrams, math or callouts.
+> Without one of those browsers, PDFs are made with Typst instead (`:checkhealth md_preview` tells you which one is used). Typst output supports custom templates, but does not render Mermaid or PlantUML diagrams, math or callouts.
 
 ## Recipes
 
@@ -359,7 +361,7 @@ require("md_preview").setup({
 | Option | Default | Description |
 |---|---|---|
 | `formats` | `{ "pdf", "slides", "docx", "html", "epub", "markdown" }` | Formats offered in the preview's Export menu and in `:MdPreviewExport` completion. `{}` hides the Export button. |
-| `pdf_engine` | `"browser"` | How PDFs are made. `"browser"` prints the preview with Chrome, Edge, Brave or Chromium, so the PDF looks like the preview; without one of them, Typst is used. `"typst"` always uses Typst (supports `template`, but not Mermaid, WaveDrom, math or callouts). |
+| `pdf_engine` | `"browser"` | How PDFs are made. `"browser"` prints the preview with Chrome, Edge, Brave or Chromium, so the PDF looks like the preview; without one of them, Typst is used. `"typst"` always uses Typst (supports `template`, but not Mermaid, PlantUML, math or callouts). |
 | `browser_path` | `""` | Browser used for PDFs. Empty looks for Chrome, Edge, Brave and Chromium in their usual places and on your `PATH`. |
 | `docx_engine` | `"pandoc"` | `"pandoc"` makes `:MdPreviewInstall` download pandoc for DOCX, HTML and EPUB, unless pandoc is already on your `PATH` or set in `pandoc_path`. Any other value skips it. |
 | `pandoc_path` | `""` | Path to pandoc. Empty uses the downloaded copy, then `pandoc` on your `PATH`. |

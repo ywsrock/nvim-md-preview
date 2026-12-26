@@ -17,7 +17,8 @@ Thanks for helping improve nvim-md-preview. Bug reports, ideas and pull requests
 | `src/assets.rs` | Embedded JS / CSS / fonts, and images from the document's folder |
 | `src/page.rs` | The preview page, the print page used for PDFs, and browser settings |
 | `src/export.rs` | Export: Markdown, pandoc, Typst, and printing PDFs with a browser |
-| `src/preview/` | The preview page itself: `index.html`, `style.css`, `app.js` |
+| `src/diagrams.rs` | Diagrams as images in pandoc and Typst exports, drawn by a preview tab or a headless browser |
+| `src/preview/` | The preview page itself: `index.html`, `style.css`, `app.js`, `wavedrom.js` (WaveDrom drawing), `diagrams.js` (the page that draws diagrams for exports) |
 | `download-libs.sh` | Fetches the JS/CSS libraries embedded at build time |
 | `tests/smoke.lua` | Headless Neovim smoke test |
 | `tests/e2e/` | Browser tests with Playwright |

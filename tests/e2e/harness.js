@@ -98,7 +98,8 @@ async function startPreview(options = {}, open = "doc.md") {
   ], { stdio: "ignore", env: { ...process.env, XDG_DATA_HOME: path.join(dir, "data") } });
 
   const url = `http://127.0.0.1:${port}/`;
-  await waitFor(async () => (await fetch(url)).ok, 15_000);
+  // LAN モードではトークンが要るので 401 が返る
+  await waitFor(async () => { const r = await fetch(url); return r.ok || r.status === 401; }, 15_000);
 
   const remote = (...args) => execFileSync("nvim", ["--server", socket, ...args], { encoding: "utf8" });
   return {
