@@ -92,6 +92,11 @@ PlantUML のブロック（` ```plantuml ` か ` ```puml `）は、ローカル�
 
 WaveDrom のブロック（` ```wavedrom `）で、タイミングチャート・ビットフィールド・論理回路図を描けます。ソースは JSON5 として読み、JavaScript としては実行しません。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/wavedrom-dark.png">
+  <img alt="WaveDrom のタイミングチャートとレジスタのビットフィールドのプレビュー" src="docs/media/wavedrom-light.png">
+</picture>
+
 <table>
 <tr>
 <td width="50%" valign="top">

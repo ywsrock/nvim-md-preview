@@ -92,6 +92,11 @@ PlantUML blocks (` ```plantuml ` or ` ```puml `) are drawn with your local `plan
 
 WaveDrom blocks (` ```wavedrom `) draw timing diagrams, bit fields and logic circuits. The source is read as JSON5 and never run as JavaScript.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/wavedrom-dark.png">
+  <img alt="Preview of a WaveDrom timing diagram and a register bit field" src="docs/media/wavedrom-light.png">
+</picture>
+
 <table>
 <tr>
 <td width="50%" valign="top">
