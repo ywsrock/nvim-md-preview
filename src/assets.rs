@@ -8,6 +8,8 @@ pub(crate) static MERMAID_JS:      &[u8] = include_bytes!("embedded_lib/mermaid.
 pub(crate) static KATEX_JS:        &[u8] = include_bytes!("embedded_lib/katex.min.js.gz");
 pub(crate) static KATEX_CSS:       &[u8] = include_bytes!("embedded_lib/katex.min.css.gz");
 pub(crate) static AUTO_RENDER_JS:  &[u8] = include_bytes!("embedded_lib/auto-render.min.js.gz");
+pub(crate) static WAVEDROM_JS:     &[u8] = include_bytes!("embedded_lib/wavedrom.min.js.gz");
+pub(crate) static JSON5_JS:        &[u8] = include_bytes!("embedded_lib/json5.min.js.gz");
 
 // KaTeX フォント（woff2）を埋め込む
 macro_rules! font {

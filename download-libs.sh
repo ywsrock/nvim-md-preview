@@ -11,11 +11,15 @@ set -euo pipefail
 MERMAID_VERSION=11.17.2
 KATEX_VERSION=0.16.47
 HLJS_VERSION=11.12.0
+WAVEDROM_VERSION=3.11.1
+JSON5_VERSION=2.2.3
 
 CDN=https://cdn.jsdelivr.net
 MERMAID=$CDN/npm/mermaid@$MERMAID_VERSION/dist
 KATEX=$CDN/npm/katex@$KATEX_VERSION/dist
 HLJS=$CDN/gh/highlightjs/cdn-release@$HLJS_VERSION/build
+WAVEDROM=$CDN/npm/wavedrom@$WAVEDROM_VERSION
+JSON5=$CDN/npm/json5@$JSON5_VERSION/dist
 
 # 出力先 | 加工 | URL
 #   gzip      : gzip して保存（サーバーは Content-Encoding: gzip で返す）
@@ -29,6 +33,8 @@ FILES=(
   "katex.min.js.gz|gzip|$KATEX/katex.min.js"
   "auto-render.min.js.gz|gzip|$KATEX/contrib/auto-render.min.js"
   "katex.min.css.gz|katex-css|$KATEX/katex.min.css"
+  "wavedrom.min.js.gz|gzip|$WAVEDROM/wavedrom.unpkg.min.js"
+  "json5.min.js.gz|gzip|$JSON5/index.min.js"
 )
 for font in \
   KaTeX_AMS-Regular KaTeX_Caligraphic-Bold KaTeX_Caligraphic-Regular \
@@ -49,6 +55,8 @@ mermaid.min.js.gz 581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390e
 katex.min.js.gz a29d2961d3146de5949d78ac7c1a9d93ae54955bad22a6db4fbe836e88e8bf48
 auto-render.min.js.gz e5372d199bcdae8b4de71d0f7ceba72a4ba12774a27c60a6f1f77d03b3228ee4
 katex.min.css.gz 0289a02cf451a44dd73add683a09644252363871ac11713a647b732cee8b1ee3
+wavedrom.min.js.gz 068eccf9f3e55e3bc040432a1a218f6271925d703c82ae5b431ad50cc7987bc6
+json5.min.js.gz 4bb96d9d53f380ac801819411b8c10868ac9a984de863e56402ac00c2289b9f1
 fonts/KaTeX_AMS-Regular.woff2 0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308
 fonts/KaTeX_Caligraphic-Bold.woff2 de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c
 fonts/KaTeX_Caligraphic-Regular.woff2 5d53e70ad607c2352162dec9e0923fb54ecdafaccbf604cd8dcf7d00facb989b

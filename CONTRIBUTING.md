@@ -56,7 +56,7 @@ Add a test here when you fix a bug that can only be seen in the browser. Set `MD
 
 ## Embedded libraries
 
-`download-libs.sh` fetches Mermaid, KaTeX and highlight.js into `src/embedded_lib/` and checks each file against a pinned SHA-256 checksum. To update a library, change its `*_VERSION` in the script, run `bash download-libs.sh --update-checksums`, paste the printed lines into `CHECKSUMS`, and run the script again to confirm it passes. Check the upstream changelog before bumping a major version.
+`download-libs.sh` fetches Mermaid, WaveDrom, JSON5, KaTeX and highlight.js into `src/embedded_lib/` and checks each file against a pinned SHA-256 checksum. To update a library, change its `*_VERSION` in the script, run `bash download-libs.sh --update-checksums`, paste the printed lines into `CHECKSUMS`, and run the script again to confirm it passes. Check the upstream changelog before bumping a major version.
 
 ## Pull requests
 

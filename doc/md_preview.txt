@@ -21,8 +21,8 @@ CONTENTS                                                *md-preview-contents*
 
 nvim-md-preview renders the current Markdown buffer in your browser and keeps
 it in sync as you type. A single Rust binary converts Markdown to HTML and
-serves the page on 127.0.0.1; Mermaid, KaTeX, highlight.js and fonts are
-embedded, so it works offline and needs no Node.js.
+serves the page on 127.0.0.1; Mermaid, WaveDrom, KaTeX, highlight.js and
+fonts are embedded, so it works offline and needs no Node.js.
 
 The preview scrolls with the cursor block by block. Clicking a paragraph in
 the preview moves the cursor to that line, and clicking a local `.md` link or
@@ -233,8 +233,8 @@ PDF uses Typst, DOCX / HTML / EPUB use pandoc. Both are downloaded by
     pdf_engine      `"browser"`. Print the preview with Chrome, Edge, Brave or
                     Chromium, so the PDF looks like the preview. Without
                     one of them, Typst is used. `"typst"` always uses Typst
-                    (supports `template`; Mermaid, math and callouts are not
-                    rendered).
+                    (supports `template`; Mermaid, WaveDrom, math and callouts
+                    are not rendered).
     browser_path    `""`. Browser for PDFs. Empty looks for Chrome, Edge,
                     Brave and Chromium in their usual places and on PATH.
     docx_engine     `"pandoc"`. Any other value skips downloading pandoc.

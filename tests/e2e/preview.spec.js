@@ -1,6 +1,7 @@
 // @ts-check
 // プレビューの動作をブラウザで確かめる。各テストは headless の Neovim でプレビューを起動し、
 // Neovim を操作しながら画面を確認する
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("@playwright/test");
@@ -254,6 +255,172 @@ test("renders PlantUML with plantuml from PATH", async ({ page }) => {
   await expect(img).toBeVisible({ timeout: 30_000 });
   expect(await img.evaluate((el) => el.naturalWidth)).toBeGreaterThan(50);
   expect(decodeURIComponent(await img.getAttribute("src") ?? "")).toContain("Alice");
+});
+
+// 文書の末尾に WaveDrom のコードブロックを足す（lines は Vim の '...' に入れるので ' を含めない）
+const addWavedrom = (pv, ...lines) =>
+  pv.send(`:call append(line('$'), ['', '\`\`\`wavedrom', ${lines.map((l) => `'${l}'`).join(", ")}, '\`\`\`'])<CR>`);
+const WAVE = '{ signal: [{ name: "clk", wave: "p...." }, { name: "data", wave: "x.34x", data: ["A", "B"] }] }';
+
+test("renders WaveDrom and loads it only when it is used", async ({ page }) => {
+  const libs = [];
+  page.on("request", (r) => { if (/\/lib\/(wavedrom|json5)/.test(r.url())) libs.push(new URL(r.url()).pathname); });
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content .mermaid-svg-wrap svg")).toBeVisible();
+  const labelFont = () => page.locator("#content .mermaid-svg-wrap svg").evaluate((el) =>
+    [el, ...el.querySelectorAll("text,span,p")].map((n) => getComputedStyle(n).font).join("|"));
+  const before = await labelFont();
+  expect(libs).toEqual([]);
+
+  addWavedrom(pv, WAVE);
+  addWavedrom(pv, '{ reg: [{ bits: 7, name: "opcode" }, { bits: 5, name: "rd" }] }');
+  addWavedrom(pv, '{ assign: [["out", ["&", "a", "b"]]] }');
+  const imgs = page.locator("#content .wavedrom-block img");
+  await expect(imgs).toHaveCount(3);
+  for (const img of await imgs.all()) expect(await img.evaluate((el) => el.naturalWidth)).toBeGreaterThan(50);
+  expect(libs.sort()).toEqual(["/lib/json5.min.js", "/lib/wavedrom.min.js"]);
+  // WaveDrom の CSS はページや他の図に影響しない
+  expect(await labelFont()).toBe(before);
+
+  // 印刷用のページ（PDF）にも図が入る
+  await page.goto(pv.url + "print");
+  await expect(page.locator("#content .wavedrom-block img")).toHaveCount(3);
+});
+
+test("shows WaveDrom source on errors and never runs it as JavaScript", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  addWavedrom(pv, "{ signal: [");
+  addWavedrom(pv, "{ name: 1 }");
+  addWavedrom(pv, "(() => { window.pwned = 1; return { signal: [] }; })()");
+  addWavedrom(pv, WAVE);
+  // 壊れた図があっても、ほかの図は描かれる
+  await expect(page.locator("#content .wavedrom-block img")).toHaveCount(1);
+  const errors = page.locator("#content .wavedrom-errored");
+  await expect(errors).toHaveCount(3);
+  await expect(errors.nth(0).locator(".wavedrom-source")).toHaveText(/\{ signal: \[/);
+  await expect(errors.nth(0).locator(".wavedrom-error")).toContainText("JSON5");
+  await expect(errors.nth(1).locator(".wavedrom-error")).toContainText("signal");
+  expect(await page.evaluate(() => "pwned" in window)).toBe(false);
+});
+
+test("scrolls wide WaveDrom diagrams and fits them in slides", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  addWavedrom(pv, `{ signal: [{ name: "clk", wave: "p${".".repeat(60)}" }] }`);
+  const block = page.locator("#content .wavedrom-block");
+  await expect(block.locator("img")).toBeVisible();
+  const size = await block.evaluate((el) => {
+    const img = el.querySelector("img");
+    const wrap = el.querySelector(".wavedrom-wrap");
+    return { box: wrap.clientWidth, scroll: wrap.scrollWidth, shown: img.clientWidth, natural: img.naturalWidth };
+  });
+  expect(size.shown).toBe(size.natural);
+  expect(size.scroll).toBeGreaterThan(size.box);
+  // 追加した図は Git 差分の色が付くが、台紙は白いまま
+  await expect(block).toHaveClass(/diff-add/);
+  await expect(block.locator(".wavedrom-wrap")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+
+  await page.locator("#slidesBtn").click();
+  await page.keyboard.press("End");
+  const slide = page.locator("#slideBody .wavedrom-wrap");
+  await expect(slide.locator("img")).toBeVisible();
+  expect(await slide.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("opens WaveDrom diagrams full screen with zoom and SVG export", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  addWavedrom(pv, WAVE);
+  const block = page.locator("#content .wavedrom-block");
+  await block.locator("img").hover();
+  await block.getByTitle("Full screen").click();
+  const img = page.locator("#overlay.active #overlay-panzoom-inner img");
+  await expect(img).toBeVisible();
+  const width = async () => (await img.boundingBox())?.width ?? 0;
+  const fit = await width();
+  expect(fit).toBeGreaterThan(await img.evaluate((el) => el.naturalWidth));
+  await page.locator("#ovZoomIn").click();
+  expect(await width()).toBeGreaterThan(fit * 1.1);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#ovExport").click()]);
+  expect(fs.readFileSync(await download.path(), "utf8")).toMatch(/^<svg[\s\S]*clk/);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#overlay")).toBeHidden();
+});
+
+test("keeps inline code with a diagram language as code", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  const inline = ["wavedrom", "mermaid", "plantuml"].map((l) => `<lt>code class="language-${l}">${l}-x<lt>/code>`).join(" ");
+  pv.send(`:call append(line('$'), ['', 'Inline ${inline}', '', 'After inline'])<CR>`);
+  await expect(page.locator("#content")).toContainText("After inline");
+  await expect(page.locator("#content p code.language-wavedrom")).toHaveText("wavedrom-x");
+});
+
+test("draws WaveDrom on the next update when its library could not be loaded", async ({ page }) => {
+  pv = await startPreview();
+  await page.route("**/lib/wavedrom.min.js", (r) => r.abort());
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  addWavedrom(pv, WAVE);
+  await expect(page.locator("#content .wavedrom-error")).toContainText("Cannot load");
+  await page.unroute("**/lib/wavedrom.min.js");
+  pv.send(":call append(line('$'), ['', 'Later text'])<CR>");
+  await expect(page.locator("#content .wavedrom-block img")).toBeVisible();
+  await expect(page.locator("#content .wavedrom-errored")).toHaveCount(0);
+});
+
+test("shows a diagram added while slides are open", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  await page.locator("#slidesBtn").click();
+  await page.keyboard.press("End");
+  addWavedrom(pv, WAVE);
+  await expect(page.locator("#slideBody .wavedrom-block img")).toBeVisible();
+});
+
+const F = "```";
+// text をコミット済みの文書として開く
+const openCommitted = (pv, text) => {
+  const file = path.join(pv.dir, "wave.md");
+  fs.writeFileSync(file, text);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: pv.dir });
+  git("add", "wave.md");
+  git("commit", "-qm", "wave");
+  pv.send(`:edit ${file}<CR>`);
+};
+
+test("does not mark an unchanged diagram next to a changed paragraph", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  openCommitted(pv, `# Wave\n\nThe first text\n${F}wavedrom\n${WAVE}\n${F}\n${F}mermaid\nflowchart LR\n  A --> B\n${F}\n`);
+  await expect(page.locator("#content h1")).toHaveText(/Wave/);
+  await expect(page.locator("#content .wavedrom-block img")).toBeVisible();
+  await expect(page.locator("#content .mermaid-svg-wrap svg")).toBeVisible();
+  pv.send(":3s/first/second/<CR>");
+  await expect(page.locator("#content ins.diff-w")).toContainText("second");
+  await expect(page.locator("#diffSummary")).toHaveText(/1 change vs HEAD/);
+  await expect(page.locator("#content .diff-ghost")).toHaveCount(0);
+});
+
+test("marks a diagram when only its language changes", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  openCommitted(pv, `# Wave\n\n${F}mermaid\nflowchart LR\n  A --> B\n${F}\n`);
+  await expect(page.locator("#content h1")).toHaveText(/Wave/);
+  await expect(page.locator("#content .mermaid-svg-wrap svg")).toBeVisible();
+  pv.send(":3s/mermaid/plantuml/<CR>");
+  await expect(page.locator("#content .plantuml-block")).toBeVisible();
+  await expect(page.locator("#diffSummary")).toHaveText(/1 change vs HEAD/);
+  await expect(page.locator("#content .diff-ghost-mod")).toHaveCount(1);
 });
 
 test("opens its own server and refuses a URL meant for another preview", async ({ page }) => {
