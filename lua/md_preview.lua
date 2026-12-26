@@ -102,6 +102,9 @@ local state = {
   actual_port  = nil,  -- サーバーが実際に使用しているポート（ポート競合時に変わる）
   update_timer = nil,  -- デバウンス用タイマー
   token        = nil,  -- LAN 公開時のアクセストークン
+  host         = nil,  -- サーバーを起動したときの host の設定（起動後に変わることがある）
+  address      = nil,  -- サーバーが実際に待ち受けている IP アドレス
+  ipv4         = false,  -- すべてのアドレスで待ち受けているとき、IPv4 の接続を受け付けるか
   git_base     = {},   -- バッファごとの HEAD の内容（false = Git 管理外）
   attached     = {},   -- nvim_buf_attach 済みのバッファ（二重登録防止）
 }
@@ -205,7 +208,7 @@ end
 --- line 行目のタスクを checked にする。ブラウザが表示している版（buf, tick）が、
 --- 最後に送った版で、かつ今のバッファと同じ内容のときだけ書き換える（古い表示で別の行を書き換えないため）
 function M._toggle_task(line, checked, buf, tick)
-  if not M.config.task_toggle or not M._is_loopback(M.config.host) then return end
+  if not M.config.task_toggle or not M._is_loopback(M._host()) then return end
   local function refuse(msg)
     vim.notify("[md-preview] " .. msg, vim.log.levels.WARN)
     M._log("task toggle refused: %s", msg)
@@ -499,7 +502,7 @@ local function send_export_config()
     custom_css = custom_css,
     wiki_links = M.config.wiki_links,
     browser_keys = M.config.browser_keys,
-    task_toggle = M.config.task_toggle and M._is_loopback(M.config.host),
+    task_toggle = M.config.task_toggle and M._is_loopback(M._host()),
     cursor_highlight = M.config.cursor_highlight,
     export_formats = M.config.export.formats,
     plantuml_path = M._find_plantuml() or "",
@@ -579,10 +582,28 @@ function M._log(fmt, ...)
   f:close()
 end
 
+--- 待ち受けるアドレスの設定。"[::1]" のような角かっこ付きの IPv6 は、かっこを外す
+function M._host()
+  return M.config.host:match("^%[(.*)%]$") or M.config.host
+end
+
+--- この PC のブラウザからつなぐ URL の先頭（待ち受けているアドレスに合わせる）
+function M._origin(port)
+  local host = state.address or state.host or M._host()
+  if host == "0.0.0.0" then
+    host = "127.0.0.1"  -- すべてのアドレスで待ち受けている
+  elseif host == "::" then
+    host = "[::1]"
+  elseif host:find(":", 1, true) then
+    host = "[" .. host .. "]"
+  end
+  return string.format("http://%s:%d", host, port)
+end
+
 --- ブラウザで開く URL（サーバーがまだポートを決めていなければ nil）
 function M._url()
   if state.job_id == nil or state.actual_port == nil then return nil end
-  local url = string.format("http://127.0.0.1:%d/?instance=%s", state.actual_port, state.instance)
+  local url = string.format("%s/?instance=%s", M._origin(state.actual_port), state.instance)
   if state.token then url = url .. "&token=" .. state.token end
   return url
 end
@@ -606,11 +627,14 @@ local function start_binary()
   local cmd = {
     M.config.binary,
     tostring(M.config.port),
-    M.config.host,
+    M._host(),
   }
+  state.host = M._host()
+  state.address = nil
+  state.ipv4 = false
   state.token = nil
   state.actual_port = nil
-  if not M._is_loopback(M.config.host) then
+  if not M._is_loopback(state.host) then
     state.token = M._random_token()
     table.insert(cmd, state.token)
   end
@@ -650,6 +674,12 @@ local function start_binary()
       for _, line in ipairs(lines) do
         if line ~= "" then
           M._log("binary: %s", line)
+          -- ADDRESS:<ip>[ ipv4] は READY の前に届く（古いバイナリでは届かない）
+          local address, ipv4 = line:match("^ADDRESS:(%S+)(.*)$")
+          if address then
+            state.address = address
+            state.ipv4 = ipv4 == " ipv4"
+          end
           -- READY:<port> でサーバーが使用しているポートを受け取る
           local port_str = line:match("^READY:(%d+)$")
           if port_str then
@@ -754,13 +784,18 @@ end
 --- サーバーが待ち受けを始めたら（READY:<port>）ブラウザを開く
 --- ポートは WSL で Windows 側の使用中のポートを避けるなどして変わることがあるので、決まってから開く
 function M._on_ready(port)
-  local url = M._url() or string.format("http://127.0.0.1:%d/?instance=%s", port, state.instance)
+  local url = M._url() or string.format("%s/?instance=%s", M._origin(port), state.instance)
   if state.token then
-    local lan = M._lan_addresses()
-    if #lan > 0 then
-      local urls = vim.tbl_map(function(ip)
-        return string.format("  http://%s:%d/?token=%s", ip, port, state.token)
-      end, lan)
+    -- アドレスを指定しているときは、そのアドレスでしかつながらない
+    local listen = state.address or state.host
+    local all = listen == "0.0.0.0" or listen == "::"
+    local origins = all and vim.tbl_map(function(ip)
+      return string.format("http://%s:%d", ip, port)
+    end, M._lan_addresses(state.ipv4 or listen == "0.0.0.0", listen == "::")) or { M._origin(port) }
+    if #origins > 0 then
+      local urls = vim.tbl_map(function(origin)
+        return string.format("  %s/?token=%s", origin, state.token)
+      end, origins)
       vim.notify("[md-preview] Open from your LAN:" .. "\n" .. table.concat(urls, "\n"), vim.log.levels.INFO)
     end
   end
@@ -803,15 +838,22 @@ function M._random_token()
   return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end))
 end
 
---- この端末の LAN の IPv4 アドレス一覧
-function M._lan_addresses()
-  local list = {}
+--- この端末の LAN のアドレス一覧（URL に書ける形。IPv6 は角かっこ付きで、IPv4 の後に並べる）
+function M._lan_addresses(ipv4, ipv6)
+  local list, list6 = {}, {}
   for _, addrs in pairs(uv.interface_addresses() or {}) do
     for _, a in ipairs(addrs) do
-      if a.family == "inet" and not a.internal then table.insert(list, a.ip) end
+      if a.internal then
+        -- この端末からしかつながらない
+      elseif a.family == "inet" and ipv4 then
+        table.insert(list, a.ip)
+      elseif a.family == "inet6" and ipv6 and not a.ip:lower():match("^fe[89ab]") then
+        -- fe80:: などのリンクローカルは、つなぐ側のネットワークの指定が要るので URL にできない
+        table.insert(list6, "[" .. a.ip .. "]")
+      end
     end
   end
-  return list
+  return vim.list_extend(list, list6)
 end
 
 --- プレビューを停止する（:MdPreviewStop コマンドから呼び出す）

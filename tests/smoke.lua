@@ -166,6 +166,43 @@ do
   vim.fn.delete(bin, "rf")
 end
 
+--- 開く URL は待ち受けるアドレス（host）に合わせる
+do
+  local orig = md.config.host
+  for host, want in pairs({
+    ["127.0.0.1"] = "http://127.0.0.1:9876",
+    ["0.0.0.0"] = "http://127.0.0.1:9876",
+    ["192.168.1.5"] = "http://192.168.1.5:9876",
+    ["localhost"] = "http://localhost:9876",
+    ["::1"] = "http://[::1]:9876",
+    ["::"] = "http://[::1]:9876",
+    ["[::1]"] = "http://[::1]:9876",
+  }) do
+    md.config.host = host
+    check(md._origin(9876) == want, host .. " の URL が違う: " .. md._origin(9876))
+  end
+  md.config.host = orig
+
+  -- LAN のアドレスは、サーバーが受け付ける種類だけを並べる
+  local uv = vim.uv or vim.loop
+  local interfaces = uv.interface_addresses
+  uv.interface_addresses = function()
+    return {
+      lo = { { ip = "127.0.0.1", family = "inet", internal = true }, { ip = "::1", family = "inet6", internal = true } },
+      en0 = {
+        { ip = "fe80::1", family = "inet6", internal = false },
+        { ip = "2001:db8::5", family = "inet6", internal = false },
+        { ip = "192.168.1.5", family = "inet", internal = false },
+      },
+    }
+  end
+  local function list(...) return table.concat(md._lan_addresses(...), " ") end
+  check(list(true, false) == "192.168.1.5", "IPv4 だけの一覧が違う: " .. list(true, false))
+  check(list(false, true) == "[2001:db8::5]", "IPv6 だけの一覧が違う: " .. list(false, true))
+  check(list(true, true) == "192.168.1.5 [2001:db8::5]", "両方の一覧が違う: " .. list(true, true))
+  uv.interface_addresses = interfaces
+end
+
 --- 結果
 if #failures > 0 then
   for _, msg in ipairs(failures) do

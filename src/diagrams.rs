@@ -239,9 +239,8 @@ async fn draw(state: &AppState, work: &Path, sources: &[String]) -> Vec<Drawn> {
 
 /// Chromium 系ブラウザを画面なしで起動して描く。結果が届いたら閉じる
 async fn draw_with_browser(state: &AppState, browser: &Path, work: &Path, sources: Vec<String>) -> Option<Vec<Drawn>> {
-    let port = state.port.load(std::sync::atomic::Ordering::Relaxed);
     let (ticket, mut rx) = state.diagram_jobs.add(sources, 1)?;
-    let mut url = format!("http://127.0.0.1:{}/diagrams?job={}", port, ticket.id);
+    let mut url = format!("{}/diagrams?job={}", state.local_origin(), ticket.id);
     if let Some(token) = &state.access.token {
         url.push_str(&format!("&token={}", token));
     }

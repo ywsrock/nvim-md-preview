@@ -104,15 +104,15 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
         .map_err(|e| format!("{}: {}", "Failed to create a temporary file", e))?;
 
     let token = state.access.token.clone();
-    let port = state.port.load(std::sync::atomic::Ordering::Relaxed);
+    let origin = state.local_origin().to_string();
     let result = if format == "slides" {
         // スライドはブラウザでしか作れない（Typst には無い）
         match browser {
-            Some(browser) => print_with_browser(&browser, port, token.as_deref(), &work, "slides=1").await,
+            Some(browser) => print_with_browser(&browser, &origin, token.as_deref(), &work, "slides=1").await,
             None => Err("Slides PDF needs Chrome, Edge, Brave or Chromium. Install one, or set export.browser_path.".to_string()),
         }
     } else if let Some(browser) = browser.filter(|_| ext == "pdf" && pdf_engine == "browser") {
-        print_with_browser(&browser, port, token.as_deref(), &work, "").await
+        print_with_browser(&browser, &origin, token.as_deref(), &work, "").await
     } else if ext == "pdf" {
         // パスはコピーしてすぐロックを外す（変換中に設定の更新を止めないように）
         let typst = state.typst_path.read().await.clone();
@@ -210,16 +210,17 @@ pub(crate) fn headless_browser(browser: &Path, work: &Path) -> tokio::process::C
 
 /// Chromium 系ブラウザを画面なしで起動し、/print を PDF に書き出す
 /// ふだん使っているブラウザに影響しないよう、一時ディレクトリのプロフィールで起動する
+/// origin: プレビューのサーバー（AppState::local_origin）
 /// query: /print に付ける問い合わせ（"slides=1" ならスライドを 1 枚 1 ページで印刷する）
-pub(crate) async fn print_with_browser(browser: &Path, port: u16, token: Option<&str>, work: &Path, query: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn print_with_browser(browser: &Path, origin: &str, token: Option<&str>, work: &Path, query: &str) -> Result<Vec<u8>, String> {
     let pdf_path = work.join("output.pdf");
     let mut params: Vec<String> = Vec::new();
     if !query.is_empty() { params.push(query.to_string()); }
     if let Some(t) = token { params.push(format!("token={}", t)); }
     let url = if params.is_empty() {
-        format!("http://127.0.0.1:{}/print", port)
+        format!("{}/print", origin)
     } else {
-        format!("http://127.0.0.1:{}/print?{}", port, params.join("&"))
+        format!("{}/print?{}", origin, params.join("&"))
     };
     let run = |no_sandbox: bool| {
         let mut cmd = headless_browser(browser, work);

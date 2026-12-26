@@ -69,7 +69,7 @@ async function startPreview(options = {}, open = "doc.md") {
   git("add", "doc.md", "app.lua");
   git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init");
 
-  const port = nextPort++;
+  const port = options.port || nextPort++;
   const socket = process.platform === "win32"
     ? `\\\\.\\pipe\\mdp-e2e-${process.pid}-${port}`
     : path.join(dir, "nvim.sock");
@@ -97,7 +97,8 @@ async function startPreview(options = {}, open = "doc.md") {
     "-c", `luafile ${luaFile}`,
   ], { stdio: "ignore", env: { ...process.env, XDG_DATA_HOME: path.join(dir, "data") } });
 
-  const url = `http://127.0.0.1:${port}/`;
+  const host = { "0.0.0.0": "127.0.0.1", "::": "::1" }[options.host] || options.host || "127.0.0.1";
+  const url = `http://${host.includes(":") ? `[${host}]` : host}:${port}/`;
   // LAN モードではトークンが要るので 401 が返る
   await waitFor(async () => { const r = await fetch(url); return r.ok || r.status === 401; }, 15_000);
 

@@ -3,6 +3,7 @@
 // 変換ツールは、受け取った入力と引数を記録するだけの代役を使う（本物があれば、それでも確かめる）
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { test, expect, chromium } = require("@playwright/test");
@@ -36,6 +37,13 @@ function standIn(name) {
   fs.writeFileSync(file, `#!/bin/sh\n${parse}\ndir=$(dirname "$in")\ncp "$dir"/input.* "$dir"/*.png "${tools}/" 2>/dev/null\nprintf '%s\\n' "$@" > "${tools}/args"\necho done > "$out"\n`);
   fs.chmodSync(file, 0o755);
   return file;
+}
+// 引数を記録してブラウザを起動する。exec しないので、スクリプトを止めてもブラウザ本体は止まらない
+function browserWrapper() {
+  const wrapper = path.join(tools, "browser");
+  fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$@" > "${tools}/browser-args"\n"${process.env.MDP_TEST_BROWSER || chromium.executablePath()}" "$@"\n`);
+  fs.chmodSync(wrapper, 0o755);
+  return wrapper;
 }
 const recorded = (name) => fs.readFileSync(path.join(tools, name), "utf8");
 
@@ -156,10 +164,7 @@ test("uses a headless browser when no preview is open", async () => {
 });
 
 test("stops a browser started by a wrapper script", async () => {
-  // exec しないスクリプトなので、スクリプトを止めてもブラウザ本体は止まらない
-  const wrapper = path.join(tools, "browser");
-  fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$@" > "${tools}/browser-args"\n"${process.env.MDP_TEST_BROWSER || chromium.executablePath()}" "$@"\n`);
-  fs.chmodSync(wrapper, 0o755);
+  const wrapper = browserWrapper();
   const p = await start(`# T\n\n${block(SIGNAL)}\n`, { browser_path: wrapper });
   await openDoc(p);
   await exportAs(p, "docx");
@@ -194,6 +199,56 @@ test("exports the code when nothing can draw diagrams", async () => {
   await exportAs(p, "docx");
   expect(recorded("input.md").trimEnd()).toBe(doc.trimEnd());
   expect(p.expr("execute('messages')")).toContain("1 WaveDrom diagram was exported as code");
+});
+
+// 待ち受けるアドレスを指定すると、127.0.0.1 ではつながらない
+const addresses = Object.values(os.networkInterfaces()).flat();
+const HOSTS = {
+  "a LAN address": addresses.find((a) => a.family === "IPv4" && !a.internal)?.address,
+  "localhost": "localhost",
+  "IPv6 loopback": addresses.find((a) => a.address === "::1")?.address,
+  "all IPv6 addresses": addresses.some((a) => a.address === "::1") ? "::" : undefined,
+};
+for (const [name, host] of Object.entries(HOSTS)) {
+  test(`opens, prints and draws diagrams when listening on ${name}`, async ({ page }) => {
+    test.skip(!host, "this machine has no such address");
+    const p = await start(`# T\n\n${block(SIGNAL)}\n`,
+      { browser_path: browserWrapper(), pdf_engine: "browser" }, { host });
+    await openDoc(p);
+    const pdf = fs.readFileSync(await exportAs(p, "pdf"));
+    expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    // 画面なしのブラウザは、プロキシを通らない 127.0.0.1 につなぐ
+    expect(recorded("browser-args")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/print/m);
+    // プレビューを開く前なので、画面なしのブラウザが描く
+    await exportAs(p, "docx");
+    expect(recorded("input.md")).toContain("nvim-md-preview-diagram-1.png");
+    // 起動した後に設定が変わっても、待ち受けているアドレスのまま
+    p.send(":lua require('md_preview').config.host = '192.0.2.1'<CR>");
+    await expect.poll(() => p.expr("luaeval(\"require('md_preview').config.host\")")).toBe("192.0.2.1");
+    expect(recorded("browser-args")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/diagrams/m);
+    await page.goto(p.expr("luaeval(\"require('md_preview')._url()\")"));
+    await expect(page.locator("#content .wavedrom-block img")).toBeVisible();
+    const messages = p.expr("execute('messages')");
+    if (name === "a LAN address") expect(messages.match(/Open from your LAN:\s+(\S+)/)[1]).toContain(`http://${host}:`);
+  });
+}
+
+test("opens its own server when the other localhost address is in use", async ({ page }) => {
+  test.skip(!HOSTS["IPv6 loopback"], "this machine has no IPv6 loopback");
+  const other = http.createServer((_, res) => res.end("another server"));
+  await new Promise((resolve) => other.listen(0, "::1", () => resolve(undefined)));
+  try {
+    const { port } = /** @type {import("node:net").AddressInfo} */ (other.address());
+    const p = await start("# T\n", { browser_path: browserWrapper(), pdf_engine: "browser" }, { host: "localhost", port });
+    const url = () => p.expr("luaeval(\"require('md_preview')._url() or ''\")");
+    await expect.poll(url).toContain(`http://127.0.0.1:${port}/`);
+    await page.goto(url());
+    await openDoc(p);
+    await expect(page.locator("#content h1")).toHaveText("T");
+    await exportAs(p, "pdf");
+  } finally {
+    await new Promise((resolve) => { other.closeAllConnections(); other.close(resolve); });
+  }
 });
 
 // ── 本物の pandoc / Typst ─────────────────────────────────────

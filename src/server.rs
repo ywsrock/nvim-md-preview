@@ -25,7 +25,15 @@ pub async fn start_server(host: &str, port: u16, state: Arc<AppState>) {
     let skip = crate::wsl::windows_listening_ports().await;
     let listener = find_listener(host, port, &skip).await;
     let bound_port = listener.local_addr().unwrap().port();
-    state.port.store(bound_port, std::sync::atomic::Ordering::Relaxed);
+    let address = listener.local_addr().unwrap().ip();
+    // 画面なしのブラウザ（PDF の印刷と図の描画）は、いつも 127.0.0.1 につなぐ。LAN のアドレスにつなぐと、
+    //   システムのプロキシを通ってトークンが渡ったり、つながらなかったりする
+    let local = if address == std::net::Ipv4Addr::LOCALHOST || tokio::net::TcpListener::bind("127.0.0.1:0").await.is_err() {
+        None // もう待ち受けているか、127.0.0.1 が使えない環境（IPv6 だけのコンテナなど）
+    } else {
+        Some(find_listener("127.0.0.1", 0, &skip).await)
+    };
+    let _ = state.local_origin.set(local_origin(local.as_ref().unwrap_or(&listener).local_addr().unwrap()));
 
     let app = Router::new()
         .route("/", get(preview_page))
@@ -58,9 +66,30 @@ pub async fn start_server(host: &str, port: u16, state: Arc<AppState>) {
     //   Neovim 側で "READY:" と番号が別々に届くことがある）
     {
         use std::io::Write;
-        let _ = std::io::stderr().write_all(format!("READY:{}\n", bound_port).as_bytes());
+        // 実際に待ち受けているアドレス。localhost は 127.0.0.1 と ::1 のどちらにもなる。
+        //   READY とは別の行にして、古い Lua 側でも READY を読めるようにする
+        let ipv4 = address.is_unspecified() && (address.is_ipv4() || accepts_ipv4(&listener));
+        let ready = format!("ADDRESS:{}{}\nREADY:{}\n", address, if ipv4 { " ipv4" } else { "" }, bound_port);
+        let _ = std::io::stderr().write_all(ready.as_bytes());
+    }
+    if let Some(local) = local {
+        let app = app.clone();
+        tokio::spawn(async move { axum::serve(local, app).await });
     }
     axum::serve(listener, app).await.unwrap();
+}
+
+/// この PC から address につなぐ URL（末尾の / なし）
+fn local_origin(mut address: std::net::SocketAddr) -> String {
+    if address.ip().is_unspecified() {
+        address.set_ip(if address.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
+    }
+    format!("http://{}", address)
+}
+
+/// IPv6 のすべてのアドレス（::）で待ち受けているときに、IPv4 の接続も受け付けるか（OS と設定による）
+fn accepts_ipv4(listener: &tokio::net::TcpListener) -> bool {
+    socket2::SockRef::from(listener).only_v6().is_ok_and(|only| !only)
 }
 
 /// 指定ポートから順に空きポートを探す（skip にあるポートは使わない）
@@ -181,6 +210,15 @@ fn handle_browser_message(state: &AppState, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_origin_is_reachable_from_this_machine() {
+        let origin = |address: &str| local_origin(address.parse().unwrap());
+        assert_eq!(origin("127.0.0.1:9876"), "http://127.0.0.1:9876");
+        assert_eq!(origin("0.0.0.0:9876"), "http://127.0.0.1:9876");
+        assert_eq!(origin("192.168.1.5:9876"), "http://192.168.1.5:9876");
+        assert_eq!(origin("[::]:9876"), "http://[::1]:9876");
+    }
 
     #[tokio::test]
     async fn find_listener_skips_ports_in_use_on_windows() {
