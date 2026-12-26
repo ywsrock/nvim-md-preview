@@ -106,8 +106,7 @@ test("draws diagrams in the open preview for every format", async ({ page }) => 
   expect(recorded("input.md").match(/\(<data:image\/png;base64,[A-Za-z0-9+/=]+>\)\{width=\d+px\}/g)).toHaveLength(3);
 
   await exportAs(p, "pdf");
-  expect(recorded("input.md")).toContain("(<nvim-md-preview-diagram-1.png>)");
-  expect(recorded("input.typ")).toContain('path.starts-with("nvim-md-preview-diagram-")');
+  expect(recorded("input.md")).toMatch(/\(<\/.+\/nvim-md-preview-diagram-1\.png>\)/);
 
   // バッファもプレビューも変わらず、図を描く iframe は残らない
   expect(p.expr("join(getline(1, '$'), \"\\n\")")).toBe(doc.trimEnd());
@@ -133,6 +132,19 @@ test("draws a diagram once when several tabs are open", async ({ page, context }
   await expect(second.locator("#content .wavedrom-block img")).toBeVisible();
   await exportAs(p, "docx");
   expect(recorded("input.md").match(/!\[WaveDrom diagram\]/g)).toHaveLength(1);
+});
+
+test("uses another tab when the first one cannot draw", async ({ page, context }) => {
+  // 最初のタブ（とその iframe）は PNG を作れない。2 つ目のタブの返事は後から届く
+  await page.addInitScript(() => { HTMLCanvasElement.prototype.toDataURL = () => { throw new Error("no canvas"); }; });
+  const p = await withTab(page, `# T\n\n${block(SIGNAL)}\n`);
+  const second = await context.newPage();
+  await second.route("**/diagrams.js", async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });
+  await second.goto(p.url);
+  await expect(second.locator("#content .wavedrom-block img")).toBeVisible();
+  await exportAs(p, "docx");
+  expect(recorded("input.md")).toContain("nvim-md-preview-diagram-1.png");
+  expect(p.expr("execute('messages')")).not.toContain("exported as code");
 });
 
 test("uses a headless browser when no preview is open", async () => {
@@ -193,7 +205,11 @@ test("puts the diagrams into real DOCX, EPUB and HTML files", async ({ page }) =
 
 test("puts the diagrams into a real Typst PDF", async ({ page }) => {
   test.skip(!TYPST, "Typst is not installed");
-  const p = await withTab(page, REAL, { typst_path: TYPST });
+  const template = path.join(tools, "report.typ");
+  fs.writeFileSync(template, "#let template(doc) = { set page(paper: \"a5\"); doc }\n");
+  // 図と同じ形の名前の画像も、文書の隣から読む
+  const p = await withTab(page, `${REAL}\n![logo](nvim-md-preview-diagram-1.png)\n`, { typst_path: TYPST, template });
+  fs.writeFileSync(path.join(p.dir, "nvim-md-preview-diagram-1.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==", "base64"));
   const pdf = fs.readFileSync(await exportAs(p, "pdf"), "latin1");
-  expect((pdf.match(/\/Subtype\s*\/Image/g) || []).length).toBeGreaterThanOrEqual(3);
+  expect((pdf.match(/\/Subtype\s*\/Image/g) || []).length).toBeGreaterThanOrEqual(4);
 });

@@ -92,7 +92,7 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
     // プレビューをそのまま印刷する形式には図が入っている。pandoc と Typst には画像にして渡す
     let printed = format == "slides" || (ext == "pdf" && pdf_engine == "browser" && browser.is_some());
     let target = match ext {
-        "pdf" => Target::Typst,
+        "pdf" => Target::Typst(typst_paths(base_dir.as_deref(), &work).map_or(String::new(), |p| format!("/{}", p.work))),
         "html" => Target::PandocInline,
         "epub" => Target::PandocFileWithWidth,
         _ => Target::PandocFile,
@@ -277,8 +277,23 @@ pub(crate) fn split_root(path: &Path) -> Option<(PathBuf, String)> {
     Some((root, rel.join("/")))
 }
 
+/// Typst の --root と、そこからの相対パス
+struct TypstPaths {
+    root: PathBuf,
+    base: String,
+    work: String,
+}
+
+/// 文書の画像を読むための root。文書と作業ディレクトリが同じ根（ドライブ）に無ければ None で、
+/// そのときの root は Typst の既定（作業ディレクトリ）になる
+fn typst_paths(base_dir: Option<&Path>, work: &Path) -> Option<TypstPaths> {
+    let (root, base) = split_root(base_dir?)?;
+    let (work_root, work) = split_root(work)?;
+    (root == work_root).then_some(TypstPaths { root, base, work })
+}
+
 /// PDF 用の Typst ソースを組み立てる
-/// has_diagrams: 作業ディレクトリに置いた図（diagrams::FILE_PREFIX）を input.typ からの相対パスで読む
+/// has_diagrams: 作業ディレクトリに置いた図を、root からの絶対パスで参照している
 pub(crate) fn build_typst_source(opts: &ExportOptions, image_prefix: Option<&str>, has_diagrams: bool) -> String {
     let font = if opts.font.is_empty() {
         r#"("Noto Serif CJK JP", "Noto Serif", "Georgia")"#.to_string()
@@ -287,15 +302,9 @@ pub(crate) fn build_typst_source(opts: &ExportOptions, image_prefix: Option<&str
     };
     let numbering = if opts.numbering { r#""1.1""# } else { "none" };
     // 相対パスの画像を Markdown ファイルの場所から読む（root からの絶対パスに直す）
-    let diagram = if has_diagrams {
-        format!(r#" or path.starts-with("{}")"#, diagrams::FILE_PREFIX)
-    } else {
-        String::new()
-    };
     let scope = match image_prefix {
         Some(prefix) => format!(
-            r#", scope: (image: (path, alt: none) => image(if path.starts-with("/") or path.contains("://"){} {{ path }} else {{ {} + path }}, alt: alt))"#,
-            diagram,
+            r#", scope: (image: (path, alt: none) => image(if path.starts-with("/") or path.contains("://") {{ path }} else {{ {} + path }}, alt: alt))"#,
             typst_str(&format!("/{}/", prefix.trim_matches('/')))
         ),
         // 関数を渡さないと、画像のパスが cmarker パッケージの場所から探される
@@ -350,13 +359,9 @@ pub(crate) async fn convert_with_typst(
     }
 
     // 画像用の root は作業ディレクトリと同じ根（ドライブ）にある場合だけ設定する
-    let roots = base_dir.and_then(split_root).zip(split_root(work));
-    let (root, image_prefix) = match roots {
-        Some(((base_root, base_rel), (work_root, _))) if base_root == work_root => (Some(base_root), Some(base_rel)),
-        _ => (None, None),
-    };
+    let paths = typst_paths(base_dir, work);
 
-    let typ_content = build_typst_source(opts, image_prefix.as_deref(), has_diagrams);
+    let typ_content = build_typst_source(opts, paths.as_ref().map(|p| p.base.as_str()), has_diagrams);
     tokio::fs::write(&typ_path, typ_content).await
         .map_err(|e| format!("{}: {}", "Failed to create a temporary file", e))?;
 
@@ -366,7 +371,7 @@ pub(crate) async fn convert_with_typst(
         args.push("--package-cache-path".into());
         args.push(dir.to_string_lossy().to_string());
     }
-    if let Some(root) = root {
+    if let Some(TypstPaths { root, .. }) = paths {
         args.push("--root".into());
         args.push(root.to_string_lossy().to_string());
     }
@@ -453,7 +458,7 @@ mod tests {
 
         let with_dir = build_typst_source(&opts, Some("home/me"), false);
         assert!(with_dir.contains(r#"image(if path.starts-with("/") or path.contains("://") { path } else { "/home/me/" + path }, alt: alt)"#));
-        assert!(build_typst_source(&opts, Some("home/me"), true)
-            .contains(r#"or path.contains("://") or path.starts-with("nvim-md-preview-diagram-") { path }"#));
+        // 図は / で始まるパスなので、文書の画像の扱いは変わらない
+        assert_eq!(build_typst_source(&opts, Some("home/me"), true), with_dir);
     }
 }

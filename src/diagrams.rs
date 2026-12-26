@@ -20,11 +20,9 @@ use crate::markdown;
 use crate::state::AppState;
 
 /// 1 つの方法（タブ / ブラウザ）で描くのを待つ時間の上限
-const TIMEOUT: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// 送り返される PNG の合計の上限（axum の既定の 2 MB では大きな図が入らない）
 pub(crate) const MAX_BODY: usize = 64 * 1024 * 1024;
-/// 作業ディレクトリに置く画像の名前の先頭。Typst ではこの名前で、文書の画像と見分ける
-pub(crate) const FILE_PREFIX: &str = "nvim-md-preview-diagram-";
 
 /// 描けた図
 #[derive(Clone, Debug, PartialEq)]
@@ -46,10 +44,15 @@ enum Drawn {
 
 struct Job {
     sources: Vec<String>,
+    /// これまでに届いた結果
+    drawn: Vec<Drawn>,
+    /// まだ返事をしていないページの数
+    waiting: usize,
     done: oneshot::Sender<Vec<Drawn>>,
 }
 
-/// 描画待ちの図。ID を知っているページだけがソースを受け取り、結果を 1 回だけ返せる
+/// 描画待ちの図。ID を知っているページだけがソースを受け取り、結果を返せる
+/// すべて描けるか、頼んだページがすべて返事をした時点で終わり、それ以降の結果は受け付けない
 #[derive(Clone, Default)]
 pub struct DiagramJobs(Arc<Mutex<HashMap<String, Job>>>);
 
@@ -57,6 +60,18 @@ pub struct DiagramJobs(Arc<Mutex<HashMap<String, Job>>>);
 struct Ticket {
     id: String,
     jobs: DiagramJobs,
+}
+
+impl Ticket {
+    /// 結果を待つ。時間切れなら、それまでに届いた分を返す
+    async fn wait(&self, rx: &mut oneshot::Receiver<Vec<Drawn>>) -> Option<Vec<Drawn>> {
+        if let Ok(result) = tokio::time::timeout(TIMEOUT, &mut *rx).await {
+            return result.ok();
+        }
+        // 時間切れと同時に終わったジョブの結果は、rx に届いている
+        let job = self.jobs.lock().remove(&self.id);
+        job.map(|j| j.drawn).or_else(|| rx.try_recv().ok())
+    }
 }
 
 impl Drop for Ticket {
@@ -70,13 +85,15 @@ impl DiagramJobs {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn add(&self, sources: Vec<String>) -> Option<(Ticket, oneshot::Receiver<Vec<Drawn>>)> {
+    /// pages: 描くように頼むページの数
+    fn add(&self, sources: Vec<String>, pages: usize) -> Option<(Ticket, oneshot::Receiver<Vec<Drawn>>)> {
         // ほかのページから推測できないように、OS の乱数で作る
         let mut bytes = [0u8; 16];
         getrandom::getrandom(&mut bytes).ok()?;
         let id: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
         let (done, rx) = oneshot::channel();
-        self.lock().insert(id.clone(), Job { sources, done });
+        let drawn = vec![Drawn::Failed; sources.len()];
+        self.lock().insert(id.clone(), Job { sources, drawn, waiting: pages, done });
         Some((Ticket { id, jobs: self.clone() }, rx))
     }
 }
@@ -124,7 +141,7 @@ impl From<Posted> for Drawn {
     }
 }
 
-/// POST /diagrams?job=ID — 描いた図を受け取る。受け付けるのは 1 つのジョブにつき 1 回だけ
+/// POST /diagrams?job=ID — 描いた図を受け取る。描けなかった図があれば、ほかのページの結果も待つ
 pub(crate) async fn diagrams_result(
     Query(params): Query<JobParams>,
     State(state): State<Arc<AppState>>,
@@ -133,14 +150,21 @@ pub(crate) async fn diagrams_result(
     let Ok(posted) = serde_json::from_slice::<Vec<Posted>>(&body) else { return StatusCode::BAD_REQUEST; };
     let job = {
         let mut jobs = state.diagram_jobs.lock();
-        match jobs.get(&params.job) {
-            None => return StatusCode::NOT_FOUND,
-            Some(job) if job.sources.len() != posted.len() => return StatusCode::BAD_REQUEST,
-            Some(_) => jobs.remove(&params.job),
+        let Some(job) = jobs.get_mut(&params.job) else { return StatusCode::NOT_FOUND; };
+        if job.sources.len() != posted.len() {
+            return StatusCode::BAD_REQUEST;
         }
+        for (old, new) in job.drawn.iter_mut().zip(posted) {
+            if *old == Drawn::Failed { *old = Drawn::from(new); }
+        }
+        job.waiting = job.waiting.saturating_sub(1);
+        if job.waiting > 0 && job.drawn.contains(&Drawn::Failed) {
+            return StatusCode::NO_CONTENT;
+        }
+        jobs.remove(&params.job)
     };
     if let Some(job) = job {
-        let _ = job.done.send(posted.into_iter().map(Drawn::from).collect());
+        let _ = job.done.send(job.drawn);
     }
     StatusCode::NO_CONTENT
 }
@@ -190,10 +214,11 @@ async fn draw(state: &AppState, work: &Path, sources: &[String]) -> Vec<Drawn> {
     let mut results = vec![Drawn::Failed; sources.len()];
 
     // LAN モードでは、ほかの端末のタブにも届いてしまうので、タブには頼まない
-    if !state.access.lan && state.tx.receiver_count() > 0 {
-        if let Some((ticket, rx)) = state.diagram_jobs.add(sources.to_vec()) {
+    let tabs = state.tx.receiver_count();
+    if !state.access.lan && tabs > 0 {
+        if let Some((ticket, mut rx)) = state.diagram_jobs.add(sources.to_vec(), tabs) {
             let _ = state.tx.send(serde_json::json!({ "type": "diagrams", "job": ticket.id }).to_string());
-            if let Ok(Ok(drawn)) = tokio::time::timeout(TIMEOUT, rx).await {
+            if let Some(drawn) = ticket.wait(&mut rx).await {
                 results = drawn;
             }
         }
@@ -215,7 +240,7 @@ async fn draw(state: &AppState, work: &Path, sources: &[String]) -> Vec<Drawn> {
 /// Chromium 系ブラウザを画面なしで起動して描く。結果が届いたら閉じる
 async fn draw_with_browser(state: &AppState, browser: &Path, work: &Path, sources: Vec<String>) -> Option<Vec<Drawn>> {
     let port = state.port.load(std::sync::atomic::Ordering::Relaxed);
-    let (ticket, mut rx) = state.diagram_jobs.add(sources)?;
+    let (ticket, mut rx) = state.diagram_jobs.add(sources, 1)?;
     let mut url = format!("http://127.0.0.1:{}/diagrams?job={}", port, ticket.id);
     if let Some(token) = &state.access.token {
         url.push_str(&format!("&token={}", token));
@@ -233,8 +258,7 @@ async fn draw_with_browser(state: &AppState, browser: &Path, work: &Path, source
             .stderr(std::process::Stdio::null())
             .spawn().ok()?;
         let result = tokio::select! {
-            drawn = &mut rx => Some(drawn.ok()),
-            _ = tokio::time::sleep(TIMEOUT) => Some(None),
+            drawn = ticket.wait(&mut rx) => Some(drawn),
             // 結果を返す前に終了した
             _ = child.wait() => None,
         };
@@ -249,7 +273,7 @@ async fn draw_with_browser(state: &AppState, browser: &Path, work: &Path, source
 // ── Markdown の差し替え ───────────────────────────────────────
 
 /// 変換ツールごとの画像の書き方
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Target {
     /// DOCX: 画像のファイルを絶対パスで参照する
     PandocFile,
@@ -257,8 +281,8 @@ pub(crate) enum Target {
     PandocFileWithWidth,
     /// HTML: 出力の後に作業ディレクトリは消えるので、画像を文書の中に入れる
     PandocInline,
-    /// Typst: 作業ディレクトリの input.typ からの相対パス
-    Typst,
+    /// Typst: 作業ディレクトリの場所（Typst の root からの絶対パス。最後の / は付けない）
+    Typst(String),
 }
 
 /// 図を描いて work に置き、図のブロックを画像に差し替えた Markdown を返す
@@ -274,12 +298,12 @@ pub(crate) async fn embed(state: &AppState, work: &Path, content: &str, target: 
     let mut images = Vec::new();
     for (i, (block, drawn)) in blocks.iter().zip(&drawn).enumerate() {
         let Drawn::Image(image) = drawn else { continue; };
-        let name = format!("{}{}.png", FILE_PREFIX, i + 1);
+        let name = format!("nvim-md-preview-diagram-{}.png", i + 1);
         let file = work.join(&name);
         if target != Target::PandocInline && tokio::fs::write(&file, &image.png).await.is_err() {
             continue;
         }
-        images.push((block.range.clone(), image_markdown(image, &name, &file, target)));
+        images.push((block.range.clone(), image_markdown(image, &name, &file, &target)));
     }
 
     let missing = blocks.len() - images.len();
@@ -304,7 +328,7 @@ fn missing_message(missing: usize, invalid: usize) -> String {
     format!("[md-preview] {} exported as code. {}", what, hint)
 }
 
-fn image_markdown(image: &Image, name: &str, file: &Path, target: Target) -> String {
+fn image_markdown(image: &Image, name: &str, file: &Path, target: &Target) -> String {
     // Windows の \ は Markdown のエスケープになるので / にする
     let path = || file.to_string_lossy().replace('\\', "/");
     let width = format!("{{width={}px}}", image.width);
@@ -312,7 +336,7 @@ fn image_markdown(image: &Image, name: &str, file: &Path, target: Target) -> Str
         Target::PandocFile => (path(), ""),
         Target::PandocFileWithWidth => (path(), width.as_str()),
         Target::PandocInline => (format!("data:image/png;base64,{}", STANDARD.encode(&image.png)), width.as_str()),
-        Target::Typst => (name.to_string(), ""),
+        Target::Typst(dir) => (format!("{}/{}", dir, name), ""),
     };
     // pandoc は段落に画像だけがあると、代替テキストを図のキャプションとして表示する。空のコメントを続けて防ぐ
     format!("![WaveDrom diagram](<{}>){}<!-- -->", url, attrs)
@@ -339,8 +363,8 @@ fn find_blocks(content: &str) -> Vec<Block> {
     let mut current: Option<Block> = None;
     for (event, range) in Parser::new_ext(&content[start..], markdown::parser_options()).into_offset_iter() {
         match event {
-            // 言語名は最初の空白まで（プレビューの HTML の class と同じ）
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if info.split(' ').next() == Some("wavedrom") => {
+            // 言語名は最初の空白（タブを含む）まで（プレビューの HTML の class と同じ）
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if info.split_ascii_whitespace().next() == Some("wavedrom") => {
                 current = Some(Block { range: start + range.start..start + range.end, source: String::new() });
             }
             Event::Text(text) => if let Some(block) = &mut current { block.source.push_str(&text); },
@@ -431,6 +455,12 @@ mod tests {
     }
 
     #[test]
+    fn language_name_ends_at_a_space_or_tab() {
+        assert_eq!(find_blocks("```wavedrom\tcaption\nx\n```\n").len(), 1);
+        assert_eq!(find_blocks("```wavedrom-x\nx\n```\n").len(), 0);
+    }
+
+    #[test]
     fn replaces_blocks_and_keeps_the_rest() {
         assert_eq!(replaced("# 見出し\n\n```wavedrom\nx\n```\n\nend\n"), "# 見出し\n\nIMG1\n\nend\n");
         assert_eq!(replaced("```wavedrom\nx\n```\n\n```wavedrom\ny\n```"), "IMG1\n\nIMG2");
@@ -479,7 +509,7 @@ mod tests {
             diagrams_result(Query(JobParams { job: job.into() }), State(state.clone()), Bytes::from(body.to_string()))
         };
         assert_eq!(post("unknown", "[{}]").await, StatusCode::NOT_FOUND);
-        let (ticket, rx) = state.diagram_jobs.add(vec!["</script>".into()]).unwrap();
+        let (ticket, rx) = state.diagram_jobs.add(vec!["</script>".into()], 1).unwrap();
         assert_eq!(ticket.id.len(), 32);
         assert_eq!(post(&ticket.id, "[]").await, StatusCode::BAD_REQUEST);
         assert_eq!(post(&ticket.id, "[{\"invalid\":true}]").await, StatusCode::NO_CONTENT);
@@ -487,12 +517,50 @@ mod tests {
         assert_eq!(rx.await.unwrap(), [Drawn::Invalid]);
 
         // 待つのをやめたジョブには、ソースも渡さず、結果も受け取らない
-        let (ticket, _rx) = state.diagram_jobs.add(vec!["x".into()]).unwrap();
+        let (ticket, _rx) = state.diagram_jobs.add(vec!["x".into()], 1).unwrap();
         let id = ticket.id.clone();
         drop(ticket);
         assert_eq!(post(&id, "[{}]").await, StatusCode::NOT_FOUND);
         let page = diagrams_page(Query(JobParams { job: id }), State(state.clone())).await;
         assert_eq!(page.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn waits_for_other_tabs_when_one_cannot_draw() {
+        let (state, _rx) = state(false);
+        let post = |job: &str, body: serde_json::Value| {
+            diagrams_result(Query(JobParams { job: job.into() }), State(state.clone()), Bytes::from(body.to_string()))
+        };
+        let ok = |pixels| serde_json::json!({ "png": STANDARD.encode(png(pixels)), "width": 200 });
+        let none = serde_json::json!({});
+        let sources = || vec!["a".to_string(), "b".to_string()];
+
+        // 描けなかった図だけを、次のタブの結果で補う。すべて揃ったら、残りのタブは待たない
+        let (ticket, rx) = state.diagram_jobs.add(sources(), 3).unwrap();
+        assert_eq!(post(&ticket.id, serde_json::json!([ok(400), none])).await, StatusCode::NO_CONTENT);
+        assert_eq!(post(&ticket.id, serde_json::json!([ok(800), ok(800)])).await, StatusCode::NO_CONTENT);
+        assert_eq!(post(&ticket.id, serde_json::json!([ok(400), ok(400)])).await, StatusCode::NOT_FOUND);
+        let drawn = rx.await.unwrap();
+        let image = |pixels| Drawn::Image(Image { png: with_resolution(&png(pixels), 200).unwrap(), width: 200 });
+        assert_eq!(drawn, [image(400), image(800)]);
+
+        // どのタブも描けなければ、全員の返事で終わる（時間切れを待たない）
+        let (ticket, rx) = state.diagram_jobs.add(sources(), 2).unwrap();
+        for _ in 0..2 {
+            assert_eq!(post(&ticket.id, serde_json::json!([none, none])).await, StatusCode::NO_CONTENT);
+        }
+        assert_eq!(post(&ticket.id, serde_json::json!([ok(400), ok(400)])).await, StatusCode::NOT_FOUND);
+        assert_eq!(rx.await.unwrap(), [Drawn::Failed, Drawn::Failed]);
+    }
+
+    #[tokio::test]
+    async fn keeps_what_arrived_before_the_timeout() {
+        let (state, _rx) = state(false);
+        let (ticket, mut rx) = state.diagram_jobs.add(vec!["a".into(), "b".into()], 2).unwrap();
+        let params = Query(JobParams { job: ticket.id.clone() });
+        diagrams_result(params, State(state.clone()), Bytes::from(r#"[{"invalid":true},{}]"#)).await;
+        assert_eq!(ticket.wait(&mut rx).await.unwrap(), [Drawn::Invalid, Drawn::Failed]);
+        assert!(state.diagram_jobs.lock().is_empty());
     }
 
     #[tokio::test]
@@ -511,9 +579,9 @@ mod tests {
             })
         };
         let md = "```wavedrom\na\n```\n\n```wavedrom\nbroken\n```\n";
-        let out = embed(&state, &work, md, Target::Typst).await.unwrap();
+        let out = embed(&state, &work, md, Target::Typst("/tmp/w".into())).await.unwrap();
         assert_eq!(answer.await.unwrap(), StatusCode::NO_CONTENT);
-        assert_eq!(out, "![WaveDrom diagram](<nvim-md-preview-diagram-1.png>)<!-- -->\n\n```wavedrom\nbroken\n```\n");
+        assert_eq!(out, "![WaveDrom diagram](</tmp/w/nvim-md-preview-diagram-1.png>)<!-- -->\n\n```wavedrom\nbroken\n```\n");
         assert!(work.join("nvim-md-preview-diagram-1.png").exists());
         let (method, params) = nvim.try_recv().unwrap();
         assert_eq!(method, "nvim_notify");
@@ -527,7 +595,7 @@ mod tests {
         let work = std::env::temp_dir();
         let (lan, _rx) = state(true);
         let mut tab = lan.tx.subscribe();
-        assert_eq!(embed(&lan, &work, "```wavedrom\na\n```\n", Target::Typst).await, None);
+        assert_eq!(embed(&lan, &work, "```wavedrom\na\n```\n", Target::Typst(String::new())).await, None);
         assert!(tab.try_recv().is_err());
 
         let (local, mut nvim) = state(false);
