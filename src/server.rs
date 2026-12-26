@@ -50,6 +50,7 @@ pub async fn start_server(host: &str, port: u16, state: Arc<AppState>) {
         .route("/print", get(print_page))
         .route("/custom.css", get(custom_css_handler))
         .route("/lib/highlight.min.js",    get(|| async { js_response(HLJS_JS) }))
+        .route("/lib/hljs-verilog.min.js", get(|| async { js_response(HLJS_VERILOG_JS) }))
         .route("/lib/hljs-dark.min.css",   get(|| async { css_response(HLJS_DARK_CSS) }))
         .route("/lib/hljs-light.min.css",  get(|| async { css_response(HLJS_LIGHT_CSS) }))
         .route("/lib/mermaid.min.js",      get(|| async { js_response(MERMAID_JS) }))
