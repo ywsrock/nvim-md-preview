@@ -385,17 +385,22 @@ test("shows a diagram added while slides are open", async ({ page }) => {
   await expect(page.locator("#slideBody .wavedrom-block img")).toBeVisible();
 });
 
+const F = "```";
+// text をコミット済みの文書として開く
+const openCommitted = (pv, text) => {
+  const file = path.join(pv.dir, "wave.md");
+  fs.writeFileSync(file, text);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: pv.dir });
+  git("add", "wave.md");
+  git("commit", "-qm", "wave");
+  pv.send(`:edit ${file}<CR>`);
+};
+
 test("does not mark an unchanged diagram next to a changed paragraph", async ({ page }) => {
   pv = await startPreview();
   await page.goto(pv.url);
   await expect(page.locator("#content h1")).toBeVisible();
-  const F = "```";
-  fs.writeFileSync(path.join(pv.dir, "wave.md"),
-    `# Wave\n\nThe first text\n${F}wavedrom\n${WAVE}\n${F}\n${F}mermaid\nflowchart LR\n  A --> B\n${F}\n`);
-  const git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: pv.dir });
-  git("add", "wave.md");
-  git("commit", "-qm", "wave");
-  pv.send(`:edit ${path.join(pv.dir, "wave.md")}<CR>`);
+  openCommitted(pv, `# Wave\n\nThe first text\n${F}wavedrom\n${WAVE}\n${F}\n${F}mermaid\nflowchart LR\n  A --> B\n${F}\n`);
   await expect(page.locator("#content h1")).toHaveText(/Wave/);
   await expect(page.locator("#content .wavedrom-block img")).toBeVisible();
   await expect(page.locator("#content .mermaid-svg-wrap svg")).toBeVisible();
@@ -403,6 +408,19 @@ test("does not mark an unchanged diagram next to a changed paragraph", async ({ 
   await expect(page.locator("#content ins.diff-w")).toContainText("second");
   await expect(page.locator("#diffSummary")).toHaveText(/1 change vs HEAD/);
   await expect(page.locator("#content .diff-ghost")).toHaveCount(0);
+});
+
+test("marks a diagram when only its language changes", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  openCommitted(pv, `# Wave\n\n${F}mermaid\nflowchart LR\n  A --> B\n${F}\n`);
+  await expect(page.locator("#content h1")).toHaveText(/Wave/);
+  await expect(page.locator("#content .mermaid-svg-wrap svg")).toBeVisible();
+  pv.send(":3s/mermaid/plantuml/<CR>");
+  await expect(page.locator("#content .plantuml-block")).toBeVisible();
+  await expect(page.locator("#diffSummary")).toHaveText(/1 change vs HEAD/);
+  await expect(page.locator("#content .diff-ghost-mod")).toHaveCount(1);
 });
 
 test("opens its own server and refuses a URL meant for another preview", async ({ page }) => {

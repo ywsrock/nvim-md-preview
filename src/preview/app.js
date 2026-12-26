@@ -1237,18 +1237,21 @@ function alignBlocks(oldTexts, newTexts) {
 }
 const RICH = '.code-wrap,.mermaid-block,.plantuml-block,.wavedrom-block,table,.math-display,pre';
 const isRich = el => el.matches(RICH) || !!el.querySelector(RICH);
-// 図は描画後の文字ではなくソースで比べる（変更前の側はソースのコードブロックなので、そのままでは一致しない）
+// 図は描画後の文字ではなく「言語名 + ソース」で比べる（変更前の側は図にする前のコードブロックなので、両方を同じ形にそろえる）
 const DIAGRAM = '.mermaid-block,.plantuml-block,.wavedrom-block';
+const DIAGRAM_CODE = ['mermaid', 'plantuml', 'puml', 'wavedrom'].map(l => 'pre > code.language-' + l).join(',');
+function diagramText(el) {
+  const { mermaidSource, plantumlSource, wavedromSource } = el.dataset;
+  const is = l => el.classList.contains(l + '-block') || el.classList.contains('language-' + l);
+  const lang = is('mermaid') ? 'mermaid' : is('wavedrom') ? 'wavedrom' : 'plantuml';  // puml は plantuml と同じ
+  const source = mermaidSource ?? plantumlSource ?? wavedromSource;
+  return ` ${lang}: ${source === undefined ? el.textContent : decodeURIComponent(source)} `;
+}
 function blockText(el) {
-  let root = el;
-  if (el.matches(DIAGRAM) || el.querySelector(DIAGRAM)) {
-    root = document.createElement('div');
-    root.append(el.cloneNode(true));
-    root.querySelectorAll(DIAGRAM).forEach(d => {
-      const { mermaidSource, plantumlSource, wavedromSource } = d.dataset;
-      d.replaceWith(decodeURIComponent(mermaidSource ?? plantumlSource ?? wavedromSource ?? ''));
-    });
-  }
+  const root = document.createElement('div');
+  root.append(el.cloneNode(true));
+  root.querySelectorAll(DIAGRAM).forEach(d => d.replaceWith(diagramText(d)));
+  root.querySelectorAll(DIAGRAM_CODE).forEach(c => c.parentElement.replaceWith(diagramText(c)));
   return root.textContent.replace(/\s+/g, ' ').trim();
 }
 
