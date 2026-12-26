@@ -173,6 +173,27 @@ test("stops a browser started by a wrapper script", async () => {
   expect(fs.existsSync(work)).toBe(false);
 });
 
+test("cleans up what an interrupted export left behind", async () => {
+  const left = (age) => {
+    const dir = path.join(os.tmpdir(), `nvim-md-preview-1-${Date.now()}${Math.floor(Math.random() * 1e6)}`);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "input.md"), "x");
+    const time = Date.now() / 1000 - age;
+    fs.utimesSync(dir, time, time);
+    return dir;
+  };
+  const old = left(2 * 3600), recent = left(60);
+  try {
+    const p = await start("# T\n");
+    await openDoc(p);
+    await exportAs(p, "docx");
+    await expect.poll(() => fs.existsSync(old)).toBe(false);
+    expect(fs.existsSync(recent)).toBe(true);
+  } finally {
+    for (const dir of [old, recent]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("uses only the headless browser in LAN mode", async ({ page }) => {
   const p = await start(`# T\n\n${block(SIGNAL)}\n`,
     { browser_path: process.env.MDP_TEST_BROWSER || chromium.executablePath() }, { host: "0.0.0.0" });
