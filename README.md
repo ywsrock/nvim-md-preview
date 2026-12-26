@@ -19,7 +19,7 @@ One small Rust binary. No Node.js, no Deno, works offline.
 ## Why nvim-md-preview
 
 - **Your cursor drives the preview, and the preview drives your cursor.** The preview scrolls block by block as you move, and clicking any paragraph puts the cursor on that line in Neovim.
-- **Nothing to install but one binary.** About 2.5 MB of Rust with Mermaid, KaTeX, highlight.js and fonts built in. No Node.js or Deno, no network needed once installed.
+- **Nothing to install but one binary.** About 2.5 MB of Rust with Mermaid, WaveDrom, KaTeX, highlight.js and fonts built in. No Node.js or Deno, no network needed once installed.
 - **It goes beyond previewing.** Export to PDF, DOCX, HTML or EPUB, review your changes against Git, and present the document as slides, all from the same window.
 
 Requires Neovim 0.9 or later. Vim is not supported.
@@ -86,9 +86,11 @@ The preview keeps the block under your cursor in view, using source-line markers
   <img alt="Preview of a handbook with a Mermaid flowchart" src="docs/media/render-light.png">
 </picture>
 
-Mermaid diagrams, KaTeX math and syntax highlighting for 190 languages are built into the binary, so nothing is fetched from the network.
+Mermaid and WaveDrom diagrams, KaTeX math and syntax highlighting for 190 languages are built into the binary, so nothing is fetched from the network.
 
 PlantUML blocks (` ```plantuml ` or ` ```puml `) are drawn with your local `plantuml` command when it is installed. To use a PlantUML server instead, set `plantuml_server`; diagram sources are sent to that server only when you set it.
+
+WaveDrom blocks (` ```wavedrom `) draw timing diagrams, bit fields and logic circuits. The source is read as JSON5 and never run as JavaScript.
 
 <table>
 <tr>
@@ -169,7 +171,7 @@ Open the table of contents with `t` and search with `/` or Ctrl+F. The current s
 `:MdPreviewExport pdf` writes a PDF next to your file that looks exactly like the preview: diagrams, math, callouts and highlighted code included. It prints the preview with the Chrome, Edge, Brave or Chromium already on your machine, in the background, with paper size, margins, font, a table of contents and numbered headings from your settings. DOCX, HTML and EPUB go through pandoc. Unsaved edits are included.
 
 > [!NOTE]
-> Without one of those browsers, PDFs are made with Typst instead (`:checkhealth md_preview` tells you which one is used). Typst output supports custom templates, but does not render Mermaid diagrams, math or callouts.
+> Without one of those browsers, PDFs are made with Typst instead (`:checkhealth md_preview` tells you which one is used). Typst output supports custom templates, but does not render Mermaid or WaveDrom diagrams, math or callouts.
 
 ## Recipes
 
@@ -352,7 +354,7 @@ require("md_preview").setup({
 | Option | Default | Description |
 |---|---|---|
 | `formats` | `{ "pdf", "slides", "docx", "html", "epub", "markdown" }` | Formats offered in the preview's Export menu and in `:MdPreviewExport` completion. `{}` hides the Export button. |
-| `pdf_engine` | `"browser"` | How PDFs are made. `"browser"` prints the preview with Chrome, Edge, Brave or Chromium, so the PDF looks like the preview; without one of them, Typst is used. `"typst"` always uses Typst (supports `template`, but not Mermaid, math or callouts). |
+| `pdf_engine` | `"browser"` | How PDFs are made. `"browser"` prints the preview with Chrome, Edge, Brave or Chromium, so the PDF looks like the preview; without one of them, Typst is used. `"typst"` always uses Typst (supports `template`, but not Mermaid, WaveDrom, math or callouts). |
 | `browser_path` | `""` | Browser used for PDFs. Empty looks for Chrome, Edge, Brave and Chromium in their usual places and on your `PATH`. |
 | `docx_engine` | `"pandoc"` | `"pandoc"` makes `:MdPreviewInstall` download pandoc for DOCX, HTML and EPUB, unless pandoc is already on your `PATH` or set in `pandoc_path`. Any other value skips it. |
 | `pandoc_path` | `""` | Path to pandoc. Empty uses the downloaded copy, then `pandoc` on your `PATH`. |

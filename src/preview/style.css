@@ -153,6 +153,17 @@ body.print-slides #content{max-width:none;margin:0;padding:0}
 .plantuml-block.plantuml-errored .plantuml-wrap{display:block;padding:0}
 .plantuml-block .plantuml-source{margin:0;border:0;border-radius:0}
 .plantuml-block .plantuml-error{padding:.6rem 1rem;font-size:.85rem;color:var(--err-fg);border-top:1px solid var(--stroke)}
+/* wavedrom: 白い台紙に載せる。横に長い波形は、縮めると文字が読めないので横にスクロールする */
+.wavedrom-block{margin:1em 0;border:1px solid var(--stroke);border-radius:8px;overflow:auto}
+.wavedrom-block .wavedrom-wrap{padding:1rem}
+/* 台紙は内側に付ける（外側だと Git 差分の背景色に負けて、ダークテーマで線が見えなくなる）。幅は図に合わせて広げる */
+.wavedrom-block.wavedrom-rendered:not(.wavedrom-errored) .wavedrom-wrap{background:#fff;box-sizing:border-box;width:fit-content;min-width:100%}
+:is(#content,#slideBody) .wavedrom-block img{display:block;margin:0 auto;max-width:none;height:auto}
+.wavedrom-block.wavedrom-errored .wavedrom-wrap{padding:0}
+.wavedrom-block .wavedrom-source{margin:0;border:0;border-radius:0}
+.wavedrom-block .wavedrom-error{padding:.6rem 1rem;font-size:.85rem;color:var(--err-fg);border-top:1px solid var(--stroke)}
+/* スライドと印刷ではスクロールできないので、幅に合わせて縮める */
+:is(#slideBody,body.print-slides #content,body.print-preview #content) .wavedrom-block img{max-width:100%}
 /* mermaid */
 .mermaid-block{position:relative;margin:1em 0;border:1px solid var(--stroke);
   border-radius:10px;background:var(--panel);overflow:hidden;min-height:60px}
@@ -330,7 +341,8 @@ body.print-preview #toc{display:none}
   html,body{background:#fff!important;height:auto}
   #content{max-width:none!important;width:auto!important;margin:0!important;padding:0!important;
     box-shadow:none!important;background:none!important;animation:none}
-  :is(#content,#slideBody) pre,:is(#content,#slideBody) table,:is(#content,#slideBody) .mermaid-block,:is(#content,#slideBody) .plantuml-block,:is(#content,#slideBody) img,:is(#content,#slideBody) blockquote{break-inside:avoid}
+  :is(#content,#slideBody) pre,:is(#content,#slideBody) table,:is(#content,#slideBody) .mermaid-block,:is(#content,#slideBody) .plantuml-block,:is(#content,#slideBody) .wavedrom-block,:is(#content,#slideBody) img,:is(#content,#slideBody) blockquote{break-inside:avoid}
+  :is(#content,#slideBody) .wavedrom-block img{max-width:100%}
   :is(#content,#slideBody) h1,:is(#content,#slideBody) h2,:is(#content,#slideBody) h3{break-after:avoid}
   .print-toc{display:block;break-after:page}
   .print-toc a{display:block;color:inherit;text-decoration:none;padding:.15em 0}

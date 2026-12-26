@@ -116,7 +116,7 @@ local function check_export(config)
     if browser then
       h.ok(string.format("PDF: printed with %s", browser))
     else
-      h.warn("PDF: no Chrome, Edge, Brave or Chromium found, so Typst is used (Mermaid, math and callouts are not rendered)", {
+      h.warn("PDF: no Chrome, Edge, Brave or Chromium found, so Typst is used (Mermaid, WaveDrom, math and callouts are not rendered)", {
         "Install one of those browsers, or set export.browser_path",
       })
       check_engine("typst", export.typst_path, "PDF")

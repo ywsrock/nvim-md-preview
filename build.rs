@@ -10,6 +10,8 @@ fn main() {
         "src/embedded_lib/katex.min.js.gz",
         "src/embedded_lib/katex.min.css.gz",
         "src/embedded_lib/auto-render.min.js.gz",
+        "src/embedded_lib/wavedrom.min.js.gz",
+        "src/embedded_lib/json5.min.js.gz",
     ];
 
     for file in &required {

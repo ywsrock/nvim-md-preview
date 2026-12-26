@@ -44,6 +44,8 @@ pub async fn start_server(host: &str, port: u16, state: Arc<AppState>) {
         .route("/lib/katex.min.js",        get(|| async { js_response(KATEX_JS) }))
         .route("/lib/katex.min.css",       get(|| async { css_response(KATEX_CSS) }))
         .route("/lib/auto-render.min.js",  get(|| async { js_response(AUTO_RENDER_JS) }))
+        .route("/lib/wavedrom.min.js",     get(|| async { js_response(WAVEDROM_JS) }))
+        .route("/lib/json5.min.js",        get(|| async { js_response(JSON5_JS) }))
         .route("/lib/fonts/:name",         get(katex_font_handler))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), access_guard))
         .with_state(state);

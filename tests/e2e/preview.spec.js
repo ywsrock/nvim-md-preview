@@ -256,6 +256,82 @@ test("renders PlantUML with plantuml from PATH", async ({ page }) => {
   expect(decodeURIComponent(await img.getAttribute("src") ?? "")).toContain("Alice");
 });
 
+// 文書の末尾に WaveDrom のコードブロックを足す（lines は Vim の '...' に入れるので ' を含めない）
+const addWavedrom = (pv, ...lines) =>
+  pv.send(`:call append(line('$'), ['', '\`\`\`wavedrom', ${lines.map((l) => `'${l}'`).join(", ")}, '\`\`\`'])<CR>`);
+const WAVE = '{ signal: [{ name: "clk", wave: "p...." }, { name: "data", wave: "x.34x", data: ["A", "B"] }] }';
+
+test("renders WaveDrom and loads it only when it is used", async ({ page }) => {
+  const libs = [];
+  page.on("request", (r) => { if (/\/lib\/(wavedrom|json5)/.test(r.url())) libs.push(new URL(r.url()).pathname); });
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content .mermaid-svg-wrap svg")).toBeVisible();
+  const labelFont = () => page.locator("#content .mermaid-svg-wrap svg").evaluate((el) =>
+    [el, ...el.querySelectorAll("text,span,p")].map((n) => getComputedStyle(n).font).join("|"));
+  const before = await labelFont();
+  expect(libs).toEqual([]);
+
+  addWavedrom(pv, WAVE);
+  addWavedrom(pv, '{ reg: [{ bits: 7, name: "opcode" }, { bits: 5, name: "rd" }] }');
+  addWavedrom(pv, '{ assign: [["out", ["&", "a", "b"]]] }');
+  const imgs = page.locator("#content .wavedrom-block img");
+  await expect(imgs).toHaveCount(3);
+  for (const img of await imgs.all()) expect(await img.evaluate((el) => el.naturalWidth)).toBeGreaterThan(50);
+  expect(libs.sort()).toEqual(["/lib/json5.min.js", "/lib/wavedrom.min.js"]);
+  // WaveDrom の CSS はページや他の図に影響しない
+  expect(await labelFont()).toBe(before);
+
+  // 印刷用のページ（PDF）にも図が入る
+  await page.goto(pv.url + "print");
+  await expect(page.locator("#content .wavedrom-block img")).toHaveCount(3);
+});
+
+test("shows WaveDrom source on errors and never runs it as JavaScript", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  addWavedrom(pv, "{ signal: [");
+  addWavedrom(pv, "{ name: 1 }");
+  addWavedrom(pv, "(() => { window.pwned = 1; return { signal: [] }; })()");
+  addWavedrom(pv, WAVE);
+  // 壊れた図があっても、ほかの図は描かれる
+  await expect(page.locator("#content .wavedrom-block img")).toHaveCount(1);
+  const errors = page.locator("#content .wavedrom-errored");
+  await expect(errors).toHaveCount(3);
+  await expect(errors.nth(0).locator(".wavedrom-source")).toHaveText(/\{ signal: \[/);
+  await expect(errors.nth(0).locator(".wavedrom-error")).toContainText("JSON5");
+  await expect(errors.nth(1).locator(".wavedrom-error")).toContainText("signal");
+  expect(await page.evaluate(() => "pwned" in window)).toBe(false);
+});
+
+test("scrolls wide WaveDrom diagrams and fits them in slides", async ({ page }) => {
+  pv = await startPreview();
+  await page.goto(pv.url);
+  await expect(page.locator("#content h1")).toBeVisible();
+  addWavedrom(pv, `{ signal: [{ name: "clk", wave: "p${".".repeat(60)}" }] }`);
+  const block = page.locator("#content .wavedrom-block");
+  await expect(block.locator("img")).toBeVisible();
+  const size = await block.evaluate((el) => {
+    const img = el.querySelector("img");
+    return { box: el.clientWidth, scroll: el.scrollWidth, shown: img.clientWidth, natural: img.naturalWidth };
+  });
+  expect(size.shown).toBe(size.natural);
+  expect(size.scroll).toBeGreaterThan(size.box);
+  // 追加した図は Git 差分の色が付くが、台紙は白いままで、図の端まで届く
+  await expect(block).toHaveClass(/diff-add/);
+  const sheet = await block.locator(".wavedrom-wrap").evaluate((el) =>
+    ({ bg: getComputedStyle(el).backgroundColor, width: el.offsetWidth }));
+  expect(sheet.bg).toBe("rgb(255, 255, 255)");
+  expect(sheet.width).toBeGreaterThanOrEqual(size.natural);
+
+  await page.locator("#slidesBtn").click();
+  await page.keyboard.press("End");
+  const slide = page.locator("#slideBody .wavedrom-block");
+  await expect(slide.locator("img")).toBeVisible();
+  expect(await slide.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
 test("opens its own server and refuses a URL meant for another preview", async ({ page }) => {
   pv = await startPreview();
   // ブラウザを開く代わりに URL を記録する

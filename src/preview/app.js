@@ -116,6 +116,67 @@ async function renderAllPlantuml() {
   }
 }
 
+// ── WaveDrom ──────────────────────────────────────────────────
+// ライブラリは ```wavedrom が最初に出てきたときだけ読み込む（使わない文書の表示を重くしない）
+let wavedromLibs = null;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => { s.remove(); reject(new Error('Cannot load ' + src)); };
+    document.head.appendChild(s);
+  });
+}
+function loadWavedrom() {
+  wavedromLibs ??= Promise.all([loadScript('/lib/json5.min.js'), loadScript('/lib/wavedrom.min.js')])
+    .catch(e => { wavedromLibs = null; throw e; });  // 失敗したら次の描画で読み直す
+  return wavedromLibs;
+}
+
+// WaveJSON → SVG の文字列。
+// WaveDrom の eva() / evaSource() はソースを JavaScript として実行するので使わず、JSON5 として読む
+function wavedromSvg(source) {
+  const data = window.JSON5.parse(source);
+  if (![data?.signal, data?.assign, data?.reg].some(Array.isArray)) {
+    throw new Error('WaveDrom needs a "signal", "assign" or "reg" array');
+  }
+  const { renderAny, waveSkin, onml } = window.wavedrom;
+  return onml.stringify(renderAny(0, data, waveSkin));
+}
+
+async function renderWavedromBlock(block) {
+  const source = decodeURIComponent(block.dataset.wavedromSource || '');
+  const wrap = block.querySelector('.wavedrom-wrap');
+  if (!wrap) return;
+  try {
+    await loadWavedrom();
+    // SVG の中の CSS（text{...} など）と id がページや他の図に影響しないよう、img で表示する
+    const img = new Image();
+    img.alt = 'WaveDrom diagram';
+    const loaded = new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error('Cannot draw this diagram'));
+    });
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(wavedromSvg(source));
+    // 印刷（PDF）で図が欠けないよう、読み込みを待ってから次へ進む
+    await loaded;
+    wrap.replaceChildren(img);
+  } catch (e) {
+    block.classList.add('wavedrom-errored');
+    wrap.innerHTML = `<pre class="wavedrom-source"></pre><div class="wavedrom-error"></div>`;
+    wrap.firstChild.textContent = source;
+    wrap.lastChild.textContent = e?.message || 'Invalid diagram';
+  }
+  block.classList.add('wavedrom-rendered');
+}
+
+async function renderAllWavedrom() {
+  for (const b of contentEl.querySelectorAll('.wavedrom-block:not(.wavedrom-rendered)')) {
+    await renderWavedromBlock(b);
+  }
+}
+
 // ── Code: syntax highlight + lang badge + copy button ────────
 function attachCodeFeatures(root) {
   root.querySelectorAll('.code-wrap').forEach(wrap => {
@@ -201,6 +262,15 @@ async function renderContent(html) {
     code.closest('pre').replaceWith(block);
   });
 
+  // ```wavedrom → wavedrom-block に変換
+  tmp.querySelectorAll('code.language-wavedrom').forEach(code => {
+    const block = document.createElement('div');
+    block.className = 'wavedrom-block';
+    block.dataset.wavedromSource = encodeURIComponent(code.textContent || '');
+    block.innerHTML = `<div class="wavedrom-wrap"><p style="color:var(--fg-muted);font-size:.85rem">Rendering…</p></div>`;
+    code.closest('pre').replaceWith(block);
+  });
+
   // コードブロックに code-wrap + lang badge を付ける
   // pulldown-cmark は <pre><code class="language-rust"> の形式で出力する
   tmp.querySelectorAll('pre:not(.mermaid-block pre):not(.plantuml-block pre)').forEach(pre => {
@@ -231,6 +301,7 @@ async function renderContent(html) {
   for (const el of Array.from(tmp.children)) {
     el.dataset.key = el.classList.contains('mermaid-block') ? 'mmd:' + el.dataset.mermaidSource
       : el.classList.contains('plantuml-block') ? 'puml:' + el.dataset.plantumlSource
+      : el.classList.contains('wavedrom-block') ? 'wave:' + el.dataset.wavedromSource
       : hashStr(el.outerHTML);
   }
 
@@ -246,6 +317,7 @@ async function renderContent(html) {
   if (!searchBar.hidden && searchInput.value) runSearch();
   await renderAllMermaid();
   await renderAllPlantuml();
+  await renderAllWavedrom();
   positionDiffMarkers();
   if (pendingScroll) { scrollToLine(pendingScroll.line, pendingScroll.total, pendingScroll.sync); pendingScroll = null; }
   else highlightCursor();
@@ -702,6 +774,7 @@ contentEl.addEventListener('change', e => {
 let wsConn = null;
 let rendering = false;
 let pendingContent = null;
+let pendingDiff = false;
 
 // コンテンツ更新（Markdown は描画、それ以外はハイライトしたコード）
 async function showContent(data) {
@@ -736,7 +809,9 @@ function connect() {
     if (data.type === 'diff') {
       diffState = data;
       applyDiffColors();
-      if (!rendering) applyDiff();
+      // 描画中（図の読み込み待ちなど）に届いた差分は、描画が終わってから反映する
+      if (rendering) pendingDiff = true;
+      else applyDiff();
       return;
     }
 
@@ -749,7 +824,10 @@ function connect() {
         pendingContent = null;
         await showContent(d);
       }
-    } finally { rendering = false; }
+    } finally {
+      rendering = false;
+      if (pendingDiff) { pendingDiff = false; applyDiff(); }
+    }
   };
   ws.onclose = () => { statusDot.className = 'status-dot error'; statusDot.title = 'Disconnected'; setTimeout(connect, 3000); };
   ws.onerror = () => ws.close();
@@ -1126,7 +1204,7 @@ function alignBlocks(oldTexts, newTexts) {
   while (j < m) ops.push({ type: 'ins', n: j++ });
   return ops;
 }
-const RICH = '.code-wrap,.mermaid-block,.plantuml-block,table,.math-display,pre';
+const RICH = '.code-wrap,.mermaid-block,.plantuml-block,.wavedrom-block,table,.math-display,pre';
 const isRich = el => el.matches(RICH) || !!el.querySelector(RICH);
 const blockText = el => el.textContent.replace(/\s+/g, ' ').trim();
 
