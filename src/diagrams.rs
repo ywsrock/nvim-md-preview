@@ -241,7 +241,7 @@ async fn draw(state: &AppState, work: &Path, sources: &[String]) -> Vec<Drawn> {
 async fn draw_with_browser(state: &AppState, browser: &Path, work: &Path, sources: Vec<String>) -> Option<Vec<Drawn>> {
     let port = state.port.load(std::sync::atomic::Ordering::Relaxed);
     let (ticket, mut rx) = state.diagram_jobs.add(sources, 1)?;
-    let mut url = format!("http://127.0.0.1:{}/diagrams?job={}", port, ticket.id);
+    let mut url = format!("{}/diagrams?job={}", state.access.origin(port), ticket.id);
     if let Some(token) = &state.access.token {
         url.push_str(&format!("&token={}", token));
     }
@@ -448,7 +448,7 @@ mod tests {
     fn state(lan: bool) -> (Arc<AppState>, mpsc::UnboundedReceiver<crate::state::NvimNotify>) {
         let (tx, _) = broadcast::channel(16);
         let (nvim_tx, nvim_rx) = mpsc::unbounded_channel();
-        let access = Access { lan, token: lan.then(|| "t".to_string()), instance: None };
+        let access = Access { host: "127.0.0.1".into(), lan, token: lan.then(|| "t".to_string()), instance: None };
         (Arc::new(AppState::new(tx, nvim_tx, access)), nvim_rx)
     }
 

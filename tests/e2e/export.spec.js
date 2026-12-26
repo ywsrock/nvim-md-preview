@@ -196,6 +196,31 @@ test("exports the code when nothing can draw diagrams", async () => {
   expect(p.expr("execute('messages')")).toContain("1 WaveDrom diagram was exported as code");
 });
 
+// 待ち受けるアドレスを指定すると、127.0.0.1 ではつながらない
+const addresses = Object.values(os.networkInterfaces()).flat();
+const HOSTS = {
+  "a LAN address": addresses.find((a) => a.family === "IPv4" && !a.internal)?.address,
+  "localhost": "localhost",
+  "IPv6 loopback": addresses.find((a) => a.address === "::1")?.address,
+};
+for (const [name, host] of Object.entries(HOSTS)) {
+  test(`opens, prints and draws diagrams when listening on ${name}`, async ({ page }) => {
+    test.skip(!host, "this machine has no such address");
+    const p = await start(`# T\n\n${block(SIGNAL)}\n`,
+      { browser_path: process.env.MDP_TEST_BROWSER || chromium.executablePath(), pdf_engine: "browser" }, { host });
+    await openDoc(p);
+    const pdf = fs.readFileSync(await exportAs(p, "pdf"));
+    expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    // プレビューを開く前なので、画面なしのブラウザが描く
+    await exportAs(p, "docx");
+    expect(recorded("input.md")).toContain("nvim-md-preview-diagram-1.png");
+    await page.goto(p.expr("luaeval(\"require('md_preview')._url()\")"));
+    await expect(page.locator("#content .wavedrom-block img")).toBeVisible();
+    const messages = p.expr("execute('messages')");
+    if (name === "a LAN address") expect(messages.match(/Open from your LAN:\s+(\S+)/)[1]).toContain(`http://${host}:`);
+  });
+}
+
 // ── 本物の pandoc / Typst ─────────────────────────────────────
 const which = (name) => {
   try { return execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim(); } catch { return ""; }

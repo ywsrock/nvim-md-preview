@@ -579,10 +579,23 @@ function M._log(fmt, ...)
   f:close()
 end
 
+--- この PC のブラウザからつなぐ URL の先頭（host の設定に合わせる。バイナリの Access::origin と同じ決め方）
+function M._origin(port)
+  local host = M.config.host
+  if host == "" or host == "0.0.0.0" then
+    host = "127.0.0.1"  -- すべてのアドレスで待ち受けている
+  elseif host == "::" then
+    host = "[::1]"
+  elseif host:find(":", 1, true) then
+    host = "[" .. host .. "]"
+  end
+  return string.format("http://%s:%d", host, port)
+end
+
 --- ブラウザで開く URL（サーバーがまだポートを決めていなければ nil）
 function M._url()
   if state.job_id == nil or state.actual_port == nil then return nil end
-  local url = string.format("http://127.0.0.1:%d/?instance=%s", state.actual_port, state.instance)
+  local url = string.format("%s/?instance=%s", M._origin(state.actual_port), state.instance)
   if state.token then url = url .. "&token=" .. state.token end
   return url
 end
@@ -754,13 +767,18 @@ end
 --- サーバーが待ち受けを始めたら（READY:<port>）ブラウザを開く
 --- ポートは WSL で Windows 側の使用中のポートを避けるなどして変わることがあるので、決まってから開く
 function M._on_ready(port)
-  local url = M._url() or string.format("http://127.0.0.1:%d/?instance=%s", port, state.instance)
+  local url = M._url() or string.format("%s/?instance=%s", M._origin(port), state.instance)
   if state.token then
-    local lan = M._lan_addresses()
-    if #lan > 0 then
-      local urls = vim.tbl_map(function(ip)
-        return string.format("  http://%s:%d/?token=%s", ip, port, state.token)
-      end, lan)
+    -- アドレスを指定しているときは、そのアドレスでしかつながらない
+    local host = M.config.host
+    local all = host == "" or host == "0.0.0.0" or host == "::"
+    local origins = all and vim.tbl_map(function(ip)
+      return string.format("http://%s:%d", ip, port)
+    end, M._lan_addresses()) or { M._origin(port) }
+    if #origins > 0 then
+      local urls = vim.tbl_map(function(origin)
+        return string.format("  %s/?token=%s", origin, state.token)
+      end, origins)
       vim.notify("[md-preview] Open from your LAN:" .. "\n" .. table.concat(urls, "\n"), vim.log.levels.INFO)
     end
   end

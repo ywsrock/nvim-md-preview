@@ -64,6 +64,8 @@ pub struct AppState {
 /// サーバーへのアクセス制御
 #[derive(Clone, Debug, Default)]
 pub struct Access {
+    /// 待ち受けるアドレス（設定の host）
+    pub host: String,
     /// LAN に公開している（0.0.0.0 などに bind）。false なら localhost 以外の Host を拒否する
     pub lan: bool,
     /// 設定されていれば全リクエストに必要（?token= か Cookie）
@@ -71,6 +73,36 @@ pub struct Access {
     /// このプレビューの ID（Neovim が環境変数 MD_PREVIEW_INSTANCE で渡す）。
     /// ブラウザで開く URL に ?instance= として付け、別のプレビューのサーバーにつながったことを見分ける
     pub instance: Option<String>,
+}
+
+impl Access {
+    /// この PC のブラウザからつなぐ URL（末尾の / なし）。Lua 側の M._origin と同じ決め方
+    pub fn origin(&self, port: u16) -> String {
+        let host = match self.host.as_str() {
+            // すべてのアドレスで待ち受けている
+            "" | "0.0.0.0" => "127.0.0.1".to_string(),
+            "::" => "[::1]".to_string(),
+            h if h.contains(':') => format!("[{}]", h),
+            h => h.to_string(),
+        };
+        format!("http://{}:{}", host, port)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_follows_the_listening_address() {
+        let origin = |host: &str| Access { host: host.into(), ..Default::default() }.origin(9876);
+        assert_eq!(origin("127.0.0.1"), "http://127.0.0.1:9876");
+        assert_eq!(origin("0.0.0.0"), "http://127.0.0.1:9876");
+        assert_eq!(origin("192.168.1.5"), "http://192.168.1.5:9876");
+        assert_eq!(origin("localhost"), "http://localhost:9876");
+        assert_eq!(origin("::1"), "http://[::1]:9876");
+        assert_eq!(origin("::"), "http://[::1]:9876");
+    }
 }
 
 /// エクスポート設定（PDF は Typst、それ以外は pandoc に反映する）

@@ -166,6 +166,23 @@ do
   vim.fn.delete(bin, "rf")
 end
 
+--- 開く URL は待ち受けるアドレス（host）に合わせる
+do
+  local orig = md.config.host
+  for host, want in pairs({
+    ["127.0.0.1"] = "http://127.0.0.1:9876",
+    ["0.0.0.0"] = "http://127.0.0.1:9876",
+    ["192.168.1.5"] = "http://192.168.1.5:9876",
+    ["localhost"] = "http://localhost:9876",
+    ["::1"] = "http://[::1]:9876",
+    ["::"] = "http://[::1]:9876",
+  }) do
+    md.config.host = host
+    check(md._origin(9876) == want, host .. " の URL が違う: " .. md._origin(9876))
+  end
+  md.config.host = orig
+end
+
 --- 結果
 if #failures > 0 then
   for _, msg in ipairs(failures) do

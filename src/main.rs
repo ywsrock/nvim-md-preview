@@ -341,7 +341,7 @@ async fn main() {
         std::process::exit(2);
     }
     let instance = std::env::var("MD_PREVIEW_INSTANCE").ok().filter(|s| !s.is_empty());
-    let access = server::Access { lan, token, instance };
+    let access = server::Access { host: host.clone(), lan, token, instance };
 
     // 受信側は残さない（つながっているブラウザの数を receiver_count で数えるため）
     let (tx, _) = broadcast::channel::<String>(16);
