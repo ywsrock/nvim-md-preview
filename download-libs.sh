@@ -27,6 +27,7 @@ JSON5=$CDN/npm/json5@$JSON5_VERSION/dist
 #   raw       : そのまま保存（woff2 は圧縮済み）
 FILES=(
   "highlight.min.js.gz|gzip|$HLJS/highlight.min.js"
+  "hljs-verilog.min.js.gz|gzip|$HLJS/languages/verilog.min.js"
   "hljs-dark.min.css.gz|gzip|$HLJS/styles/github-dark.min.css"
   "hljs-light.min.css.gz|gzip|$HLJS/styles/github.min.css"
   "mermaid.min.js.gz|gzip|$MERMAID/mermaid.min.js"
@@ -49,6 +50,7 @@ done
 # ダウンロードした元のファイルの SHA-256（出力先ごと）
 CHECKSUMS="
 highlight.min.js.gz 8ab71eb09c51f501e5e25157d9cff100e46cc29bcbfc744d0b746d451fca7f53
+hljs-verilog.min.js.gz 29eeb8cf321e47c3a4a2ac0cd98aa3c87ef6b4438eddd49915a10defa3649fbd
 hljs-dark.min.css.gz 9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019
 hljs-light.min.css.gz 3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066
 mermaid.min.js.gz 581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8

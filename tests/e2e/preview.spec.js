@@ -153,6 +153,28 @@ test("exports a PDF that looks like the preview", async () => {
   expect(pdf.includes("KaTeX")).toBe(true);
 });
 
+test("highlights Verilog and SystemVerilog", async ({ page }) => {
+  const code = "always_ff @(posedge clk or negedge rst_n)\nbegin\n    edge_gap <= 10'd0;\nend\n";
+  pv = await startPreview({}, "hdl.md");
+  fs.writeFileSync(path.join(pv.dir, "hdl.md"),
+    ["systemverilog", "verilog", "sv", ""].map((l) => "```" + l + "\n" + code + "```\n").join("\n"));
+  pv.send(":edit!<CR>");
+  await page.goto(pv.url);
+  const blocks = page.locator("#content pre code");
+  await expect(blocks).toHaveCount(4);
+  for (let i = 0; i < 3; i++) {
+    await expect(blocks.nth(i).locator(".hljs-keyword").first()).toHaveText("always_ff");
+    await expect(blocks.nth(i).locator(".hljs-number")).toHaveText("10'd0");
+  }
+  // 言語名のないコードは Verilog と判定しない
+  await expect(blocks.nth(3)).not.toHaveClass(/verilog/);
+
+  // .sv ファイル（Neovim の filetype は systemverilog）
+  fs.writeFileSync(path.join(pv.dir, "gap.sv"), code);
+  pv.send(`:edit ${path.join(pv.dir, "gap.sv")}<CR>`);
+  await expect(page.locator("#content .code-view .hljs-keyword").first()).toHaveText("always_ff");
+});
+
 test("shows other files as highlighted code with line numbers", async ({ page }) => {
   pv = await startPreview({}, "app.lua");
   await page.goto(pv.url);

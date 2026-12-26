@@ -86,7 +86,7 @@ use { "ywsrock/nvim-md-preview", run = ":MdPreviewInstall" }
   <img alt="Mermaid のフローチャートを含むハンドブックのプレビュー" src="docs/media/render-light.png">
 </picture>
 
-Mermaid と WaveDrom の図、KaTeX の数式、190 言語のシンタックスハイライトをバイナリに内蔵しているので、ネットワークから何も取得しません。
+Mermaid と WaveDrom の図、KaTeX の数式、37 言語（Verilog・SystemVerilog を含む）のシンタックスハイライトをバイナリに内蔵しているので、ネットワークから何も取得しません。
 
 PlantUML のブロック（` ```plantuml ` か ` ```puml `）は、ローカルに `plantuml` コマンドがあればそれで描きます。PlantUML サーバーで描きたい場合は `plantuml_server` を設定します。図のソースがサーバーに送られるのは、これを設定したときだけです。
 

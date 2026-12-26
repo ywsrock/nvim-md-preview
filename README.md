@@ -86,7 +86,7 @@ The preview keeps the block under your cursor in view, using source-line markers
   <img alt="Preview of a handbook with a Mermaid flowchart" src="docs/media/render-light.png">
 </picture>
 
-Mermaid and WaveDrom diagrams, KaTeX math and syntax highlighting for 190 languages are built into the binary, so nothing is fetched from the network.
+Mermaid and WaveDrom diagrams, KaTeX math and syntax highlighting for 37 languages (including Verilog and SystemVerilog) are built into the binary, so nothing is fetched from the network.
 
 PlantUML blocks (` ```plantuml ` or ` ```puml `) are drawn with your local `plantuml` command when it is installed. To use a PlantUML server instead, set `plantuml_server`; diagram sources are sent to that server only when you set it.
 

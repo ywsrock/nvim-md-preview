@@ -4,6 +4,7 @@ use std::path::Path;
 fn main() {
     let required = [
         "src/embedded_lib/highlight.min.js.gz",
+        "src/embedded_lib/hljs-verilog.min.js.gz",
         "src/embedded_lib/hljs-dark.min.css.gz",
         "src/embedded_lib/hljs-light.min.css.gz",
         "src/embedded_lib/mermaid.min.js.gz",

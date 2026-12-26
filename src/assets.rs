@@ -2,6 +2,7 @@
 
 // JS/CSS ライブラリを gzip 圧縮して埋め込む（ブラウザに Content-Encoding: gzip で返す）
 pub(crate) static HLJS_JS:         &[u8] = include_bytes!("embedded_lib/highlight.min.js.gz");
+pub(crate) static HLJS_VERILOG_JS: &[u8] = include_bytes!("embedded_lib/hljs-verilog.min.js.gz");
 pub(crate) static HLJS_DARK_CSS:   &[u8] = include_bytes!("embedded_lib/hljs-dark.min.css.gz");
 pub(crate) static HLJS_LIGHT_CSS:  &[u8] = include_bytes!("embedded_lib/hljs-light.min.css.gz");
 pub(crate) static MERMAID_JS:      &[u8] = include_bytes!("embedded_lib/mermaid.min.js.gz");
