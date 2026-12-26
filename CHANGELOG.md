@@ -2,7 +2,7 @@
 
 All notable changes are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-27
 
 ### Added
 - WaveDrom diagrams in ` ```wavedrom ` blocks: timing diagrams (`signal`), bit fields (`reg`) and logic circuits (`assign`), with the same full-screen view as Mermaid. WaveDrom is built into the binary (about 40 KB) and loaded only when a document uses it. Sources are read as JSON5 and never run as JavaScript, so diagrams written with JavaScript expressions are shown as code with an error. (#48)
