@@ -75,7 +75,8 @@ do
   md.config.browser_app = true
   md.config.export.browser_path = vim.v.progpath  -- 実行できるファイルならブラウザの代わりになる
   local app = md._browser_cmd(url)
-  check(app[1] == vim.v.progpath and app[2] == "--app=" .. url and #app == 2,
+  -- Windows の Neovim 0.13 以降は v:progpath が / 区切り、expand() が \ 区切りなので、同じ変換を通して比べる
+  check(app[1] == vim.fn.expand(vim.v.progpath) and app[2] == "--app=" .. url and #app == 2,
     "browser_app のコマンドが違う: " .. vim.inspect(app))
   md.config.export.browser_path = "/nonexistent/browser"
   check(vim.deep_equal(md._browser_cmd(url), default_cmd), "ブラウザが無いときに通常の開き方に戻らない")
