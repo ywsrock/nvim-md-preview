@@ -138,9 +138,10 @@ pub async fn export_bytes(state: &AppState, format: &str) -> Result<(Vec<u8>, St
     result.map(|data| (data, filename))
 }
 
-/// 作業ディレクトリを、使われていないとみなすまでの時間。出力は長くても数分で終わる
+/// 作業ディレクトリを、使われていないとみなすまでの時間。出力はふつう数分で終わるが、
+/// pandoc と Typst には時間切れがなく、途中で PC がスリープすることもあるので、長めにとる
 /// （作ったプロセスが動いているかは調べない。番号は使い回され、コンテナの中とは番号が違うため）
-const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// 前の出力が残した作業ディレクトリ（nvim-md-preview-<プロセス ID>-<unique_id>）を消す。失敗しても無視する
 fn remove_stale_work_dirs(temp: &Path, older_than: std::time::Duration) {

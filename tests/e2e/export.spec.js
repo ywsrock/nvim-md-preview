@@ -182,7 +182,7 @@ test("cleans up what an interrupted export left behind", async () => {
     fs.utimesSync(dir, time, time);
     return dir;
   };
-  const old = left(2 * 3600), recent = left(60);
+  const old = left(25 * 3600), recent = left(3600);
   try {
     const p = await start("# T\n");
     await openDoc(p);
