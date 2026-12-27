@@ -9,8 +9,8 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use std::sync::Arc;
-use tokio::sync::broadcast;
+use std::{collections::HashSet, net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket}, sync::Arc};
+use tokio::{net::TcpListener, sync::broadcast};
 use crate::access::access_guard;
 use crate::assets::*;
 use crate::diagrams::{diagrams_page, diagrams_result, MAX_BODY};
@@ -28,12 +28,14 @@ pub async fn start_server(host: &str, port: u16, state: Arc<AppState>) {
     let address = listener.local_addr().unwrap().ip();
     // 画面なしのブラウザ（PDF の印刷と図の描画）は、いつも 127.0.0.1 につなぐ。LAN のアドレスにつなぐと、
     //   システムのプロキシを通ってトークンが渡ったり、つながらなかったりする
-    let local = if address == std::net::Ipv4Addr::LOCALHOST || tokio::net::TcpListener::bind("127.0.0.1:0").await.is_err() {
-        None // もう待ち受けているか、127.0.0.1 が使えない環境（IPv6 だけのコンテナなど）
-    } else {
-        Some(find_listener("127.0.0.1", 0, &skip).await)
-    };
-    let _ = state.local_origin.set(local_origin(local.as_ref().unwrap_or(&listener).local_addr().unwrap()));
+    let mut locals = hold_loopback(address, bound_port).await;
+    let is_local = |l: &TcpListener| l.local_addr().is_ok_and(|a| a.ip() == Ipv4Addr::LOCALHOST);
+    if !is_local(&listener) && !locals.iter().any(is_local) && TcpListener::bind("127.0.0.1:0").await.is_ok() {
+        // 127.0.0.1 が使えない環境（IPv6 だけのコンテナなど）では、listener をそのまま使う
+        locals.push(find_listener("127.0.0.1", 0, &skip).await);
+    }
+    let local = locals.iter().find(|l| is_local(l)).unwrap_or(&listener);
+    let _ = state.local_origin.set(local_origin(local.local_addr().unwrap()));
 
     let app = Router::new()
         .route("/", get(preview_page))
@@ -73,7 +75,7 @@ pub async fn start_server(host: &str, port: u16, state: Arc<AppState>) {
         let ready = format!("ADDRESS:{}{}\nREADY:{}\n", address, if ipv4 { " ipv4" } else { "" }, bound_port);
         let _ = std::io::stderr().write_all(ready.as_bytes());
     }
-    if let Some(local) = local {
+    for local in locals {
         let app = app.clone();
         tokio::spawn(async move { axum::serve(local, app).await });
     }
@@ -83,40 +85,103 @@ pub async fn start_server(host: &str, port: u16, state: Arc<AppState>) {
 /// この PC から address につなぐ URL（末尾の / なし）
 fn local_origin(mut address: std::net::SocketAddr) -> String {
     if address.ip().is_unspecified() {
-        address.set_ip(if address.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
+        address.set_ip(if address.is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() });
     }
     format!("http://{}", address)
 }
 
 /// IPv6 のすべてのアドレス（::）で待ち受けているときに、IPv4 の接続も受け付けるか（OS と設定による）
-fn accepts_ipv4(listener: &tokio::net::TcpListener) -> bool {
+fn accepts_ipv4(listener: &TcpListener) -> bool {
     socket2::SockRef::from(listener).only_v6().is_ok_and(|only| !only)
 }
 
+/// すべてのアドレス（0.0.0.0 / ::）で待ち受けるときに、そのポートがほかのサーバーに使われていないかを確かめるアドレス
+/// macOS と Windows では、ほかのサーバーが 127.0.0.1 や LAN のアドレスで使っているポートでも、0.0.0.0 で待ち受けられる。
+///   そのアドレスへの接続はほかのサーバーに届くので、URL を開くとトークンも渡ってしまう
+async fn addresses_to_check(host: &str) -> Vec<IpAddr> {
+    let resolved: Vec<IpAddr> = match tokio::net::lookup_host(format!("{}:0", host)).await {
+        Ok(found) => found.map(|a| a.ip()).collect(),
+        Err(_) => return Vec::new(),
+    };
+    if !resolved.iter().any(|ip| ip.is_unspecified()) {
+        return Vec::new();
+    }
+    let mut check: Vec<IpAddr> = vec![Ipv4Addr::LOCALHOST.into()];
+    // UDP の connect は何も送らず、外に出るときに使う自分のアドレスだけが決まる（相手は説明用のアドレス）
+    let own = |bind: &str, to: &str| -> Option<IpAddr> {
+        let socket = UdpSocket::bind(bind).ok()?;
+        socket.connect(to).ok()?;
+        Some(socket.local_addr().ok()?.ip())
+    };
+    check.extend(own("0.0.0.0:0", "192.0.2.1:9"));
+    if resolved.iter().any(|ip| ip.is_ipv6()) {
+        check.push(Ipv6Addr::LOCALHOST.into());
+        check.extend(own("[::]:0", "[2001:db8::1]:9"));
+    }
+    check
+}
+
+/// addresses のどれかで、port がもう使われているか（アドレスが無いなど、ほかの理由で使えないものは数えない）
+async fn in_use(addresses: &[IpAddr], port: u16) -> bool {
+    for ip in addresses {
+        if let Err(e) = TcpListener::bind((*ip, port)).await {
+            // Windows では、ほかのプログラムが専有しているポートは「権限がない」になる
+            if e.kind() == std::io::ErrorKind::AddrInUse || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// すべてのアドレスで待ち受けているときに、同じポートの 127.0.0.1（と ::1）でも待ち受ける
+/// 後から起動したサーバーに、そのアドレスだけを取られないようにするため。
+///   Linux では、もともと取られることがなく、ここでの待ち受けは失敗する
+async fn hold_loopback(address: IpAddr, port: u16) -> Vec<TcpListener> {
+    let mut held = Vec::new();
+    if !address.is_unspecified() {
+        return held;
+    }
+    held.extend(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await);
+    if address.is_ipv6() {
+        held.extend(TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await);
+    }
+    held
+}
+
 /// 指定ポートから順に空きポートを探す（skip にあるポートは使わない）
-async fn find_listener(host: &str, start_port: u16, skip: &std::collections::HashSet<u16>) -> tokio::net::TcpListener {
+async fn find_listener(host: &str, start_port: u16, skip: &HashSet<u16>) -> TcpListener {
+    let check = addresses_to_check(host).await;
     if start_port != 0 {
         for port in start_port..start_port.saturating_add(10) {
-            if skip.contains(&port) {
+            if skip.contains(&port) || in_use(&check, port).await {
                 continue;
             }
-            if let Ok(l) = tokio::net::TcpListener::bind(format!("{}:{}", host, port)).await {
+            if let Ok(l) = TcpListener::bind(format!("{}:{}", host, port)).await {
                 return l;
             }
         }
     }
     // 0 を指定すると OS が空きポートを自動で割り当てる
-    let mut last = None;
+    let any = || async { TcpListener::bind(format!("{}:0", host)).await.expect("Failed to bind any port") };
     for _ in 0..5 {
-        let l = tokio::net::TcpListener::bind(format!("{}:0", host))
-            .await
-            .expect("Failed to bind any port");
-        match l.local_addr() {
-            Ok(a) if skip.contains(&a.port()) => last = Some(l),
-            _ => return l,
+        let l = any().await;
+        let Ok(port) = l.local_addr().map(|a| a.port()) else { return l; };
+        if skip.contains(&port) {
+            continue;
+        }
+        if check.is_empty() {
+            return l;
+        }
+        // Linux では自分の待ち受けとも重なるので、いったん閉じて確かめる
+        drop(l);
+        if !in_use(&check, port).await {
+            if let Ok(l) = TcpListener::bind(format!("{}:{}", host, port)).await {
+                return l;
+            }
         }
     }
-    last.expect("Failed to bind any port")
+    any().await
 }
 
 /// WebSocket アップグレードハンドラ
@@ -231,5 +296,46 @@ mod tests {
 
         let l = find_listener("127.0.0.1", free, &Default::default()).await;
         assert_eq!(l.local_addr().unwrap().port(), free);
+    }
+
+    /// この PC にあるアドレスで、ほかのサーバーの代わりに待ち受ける
+    async fn other_servers(host: &str) -> Vec<TcpListener> {
+        let mut servers = Vec::new();
+        for ip in addresses_to_check(host).await {
+            servers.extend(TcpListener::bind((ip, 0)).await);
+        }
+        assert!(!servers.is_empty());
+        servers
+    }
+
+    #[tokio::test]
+    async fn all_addresses_avoid_ports_of_servers_on_one_address() {
+        for host in ["0.0.0.0", "::"] {
+            if TcpListener::bind(format!("{}:0", host)).await.is_err() {
+                continue; // IPv6 が無い環境
+            }
+            for other in other_servers(host).await {
+                let taken = other.local_addr().unwrap();
+                let l = find_listener(host, taken.port(), &Default::default()).await;
+                assert_ne!(l.local_addr().unwrap().port(), taken.port(), "{} {}", host, taken);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_address_does_not_care_about_other_addresses() {
+        assert!(addresses_to_check("127.0.0.1").await.is_empty());
+        assert!(addresses_to_check("localhost").await.is_empty());
+        assert!(addresses_to_check("0.0.0.0").await.contains(&Ipv4Addr::LOCALHOST.into()));
+    }
+
+    #[tokio::test]
+    async fn later_servers_cannot_take_the_loopback_port() {
+        let l = find_listener("0.0.0.0", 0, &Default::default()).await;
+        let address = l.local_addr().unwrap();
+        let _held = hold_loopback(address.ip(), address.port()).await;
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, address.port())).await.is_err());
+        // 待ち受けているアドレスを 1 つに決めているときは、何もしない
+        assert!(hold_loopback(Ipv4Addr::LOCALHOST.into(), address.port()).await.is_empty());
     }
 }

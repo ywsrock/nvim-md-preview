@@ -254,6 +254,37 @@ for (const [name, host] of Object.entries(HOSTS)) {
   });
 }
 
+for (const [name, host, at] of [["0.0.0.0", "0.0.0.0", "127.0.0.1"], ["::", HOSTS["all IPv6 addresses"], "::1"]]) {
+  test(`does not send the LAN token to another server on the same port (${name})`, async ({ page }) => {
+    test.skip(!host, "this machine has no such address");
+    const seen = [];
+    const listen = (port) => new Promise((resolve) => {
+      const s = http.createServer((req, res) => { seen.push(req.url); res.end("another server"); });
+      s.once("error", () => resolve(undefined));
+      s.listen(port, at, () => resolve(s));
+    });
+    // プレビューより先に動いているサーバー
+    const before = await listen(0);
+    let after;
+    try {
+      const { port } = before.address();
+      const p = await start("", {}, { host, port });
+      const url = () => p.expr("luaeval(\"require('md_preview')._url() or ''\")");
+      await expect.poll(url).toContain("token=");
+      expect(new URL(url()).port).not.toBe(String(port));
+      // 後から同じポートで待ち受けようとしても取れない
+      after = await listen(Number(new URL(url()).port));
+      expect(after).toBeUndefined();
+      await page.goto(url());
+      await expect(page.locator("#content h1")).toHaveText(/Handbook/);
+      expect(seen.filter((u) => u.includes("token="))).toEqual([]);
+    } finally {
+      before.close();
+      after?.close();
+    }
+  });
+}
+
 test("opens its own server when the other localhost address is in use", async ({ page }) => {
   test.skip(!HOSTS["IPv6 loopback"], "this machine has no IPv6 loopback");
   const other = http.createServer((_, res) => res.end("another server"));
