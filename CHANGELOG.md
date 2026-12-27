@@ -2,7 +2,7 @@
 
 All notable changes are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.12.0] - 2026-12-27
 
 ### Changed
 - Mermaid and PlantUML diagrams are now images in DOCX, HTML, EPUB and Typst PDF exports, as WaveDrom diagrams already were. Before, their source code was exported. They are drawn in light colors whatever the preview's theme is, and diagrams that cannot be drawn are still exported as code, with a message. PlantUML uses the same `plantuml` or `plantuml_server` as the preview.
