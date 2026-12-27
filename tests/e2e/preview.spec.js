@@ -543,7 +543,9 @@ test("keeps showing the document opened right after starting", async ({ page }) 
   // 起動してすぐ別の文書へ移る。起動の 0.5 秒後の送り直しが済むまで待つ
   pv.send(`:lua local m = require('md_preview'); m.stop(); m.start(); vim.cmd('edit ${path.join(pv.dir, "next.md")}'); vim.defer_fn(function() vim.g.sent = m._sent_tick() == vim.api.nvim_buf_get_changedtick(0) and 'current' or 'old' end, 800)<CR>`);
   await expect.poll(state).toBe("current");
-  await page.goto(pv.expr("luaeval(\"require('md_preview')._url()\")"));
+  const url = () => pv.expr("luaeval(\"require('md_preview')._url() or ''\")");
+  await expect.poll(url).toContain("instance=");
+  await page.goto(url());
   await expect(page.locator("#content h1")).toHaveText(/Next document/);
 });
 
