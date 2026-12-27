@@ -649,7 +649,11 @@ local function start_binary()
   -- Rust バイナリを RPC ジョブとして起動
   state.job_id = vim.fn.jobstart(cmd, {
     rpc = true,
-    env = { MD_PREVIEW_INSTANCE = state.instance },
+    env = {
+      MD_PREVIEW_INSTANCE = state.instance,
+      -- 表示する LAN の URL が別のサーバーにつながらないように、バイナリがこのアドレスのポートも確かめる
+      MD_PREVIEW_LAN_ADDRESSES = (table.concat(M._lan_addresses(true, true), " "):gsub("[%[%]]", "")),
+    },
     on_exit = function(job_id, exit_code, _)
       -- :MdPreviewStop で止めたジョブや、再起動前の古いジョブの終了は無視する
       --   （ここで状態を消すと、新しく起動したプレビューが動かなくなる）

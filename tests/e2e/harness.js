@@ -99,10 +99,18 @@ async function startPreview(options = {}, open = "doc.md") {
 
   const host = { "0.0.0.0": "127.0.0.1", "::": "::1" }[options.host] || options.host || "127.0.0.1";
   const url = `http://${host.includes(":") ? `[${host}]` : host}:${port}/`;
-  // LAN モードではトークンが要るので 401 が返る
-  await waitFor(async () => { const r = await fetch(url); return r.ok || r.status === 401; }, 15_000);
-
-  const remote = (...args) => execFileSync("nvim", ["--server", socket, ...args], { encoding: "utf8" });
+  const remote = (...args) => execFileSync("nvim", ["--server", socket, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const started = options.port
+    // 指定したポートには別のサーバーがいて、プレビューのポートが変わることがあるので、Neovim に聞く
+    ? async () => remote("--remote-expr", "luaeval(\"require('md_preview')._url() or ''\")").includes("instance=")
+    // LAN モードではトークンが要るので 401 が返る
+    : async () => { const r = await fetch(url); return r.ok || r.status === 401; };
+  try {
+    await waitFor(started, 15_000);
+  } catch (e) {
+    nvim.kill();
+    throw e;
+  }
   return {
     dir,
     url,
