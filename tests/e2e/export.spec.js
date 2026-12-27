@@ -254,27 +254,41 @@ for (const [name, host] of Object.entries(HOSTS)) {
   });
 }
 
-for (const [name, host, at] of [["0.0.0.0", "0.0.0.0", "127.0.0.1"], ["::", HOSTS["all IPv6 addresses"], "::1"]]) {
-  test(`does not send the LAN token to another server on the same port (${name})`, async ({ page }) => {
-    test.skip(!host, "this machine has no such address");
+const CLASHES = [
+  ["0.0.0.0", "0.0.0.0", "127.0.0.1"],
+  ["0.0.0.0", "0.0.0.0", HOSTS["a LAN address"]],
+  ["::", HOSTS["all IPv6 addresses"], "::1"],
+  ["::", HOSTS["all IPv6 addresses"], "0.0.0.0"],
+];
+for (const [name, host, at] of CLASHES) {
+  const where = at === HOSTS["a LAN address"] ? "the LAN address" : at;
+  test(`does not send the LAN token to another server on the same port (${name}, ${where})`, async ({ page }) => {
+    test.skip(!host || !at, "this machine has no such address");
     const seen = [];
-    const listen = (port) => new Promise((resolve) => {
+    const listen = (port, ip) => new Promise((resolve, reject) => {
       const s = http.createServer((req, res) => { seen.push(req.url); res.end("another server"); });
-      s.once("error", () => resolve(undefined));
-      s.listen(port, at, () => resolve(s));
+      s.once("error", reject);
+      s.listen(port, ip, () => resolve(s));
     });
     // プレビューより先に動いているサーバー
-    const before = await listen(0);
+    const before = await listen(0, at);
+    /** @type {import("node:http").Server | undefined} */
     let after;
     try {
       const { port } = before.address();
       const p = await start("", {}, { host, port });
-      const url = () => p.expr("luaeval(\"require('md_preview')._url() or ''\")");
-      await expect.poll(url).toContain("token=");
+      const url = () => p.expr("luaeval(\"require('md_preview')._url()\")");
+      expect(url()).toContain("token=");
       expect(new URL(url()).port).not.toBe(String(port));
       // 後から同じポートで待ち受けようとしても取れない
-      after = await listen(Number(new URL(url()).port));
-      expect(after).toBeUndefined();
+      const loopback = host === "::" ? "::1" : "127.0.0.1";
+      const error = await listen(Number(new URL(url()).port), loopback).then((s) => { after = s; }, (e) => e);
+      expect(["EADDRINUSE", "EACCES"]).toContain(error?.code);
+      // Neovim が表示した LAN の URL も、プレビューにつながる
+      await expect.poll(() => p.expr("execute('messages')")).toContain("Preview started");
+      for (const lan of p.expr("execute('messages')").match(/http:\/\/\S+\?token=\S+/g) || []) {
+        expect(await (await fetch(lan)).text()).not.toContain("another server");
+      }
       await page.goto(url());
       await expect(page.locator("#content h1")).toHaveText(/Handbook/);
       expect(seen.filter((u) => u.includes("token="))).toEqual([]);

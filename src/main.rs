@@ -341,6 +341,9 @@ async fn main() {
         std::process::exit(2);
     }
     let instance = std::env::var("MD_PREVIEW_INSTANCE").ok().filter(|s| !s.is_empty());
+    // host が 0.0.0.0 か :: のときに、Neovim が URL として表示する LAN のアドレス（空白区切り）
+    let lan_addresses: Vec<std::net::IpAddr> = std::env::var("MD_PREVIEW_LAN_ADDRESSES").unwrap_or_default()
+        .split_whitespace().filter_map(|a| a.parse().ok()).collect();
     let access = server::Access { lan, token, instance };
 
     // 受信側は残さない（つながっているブラウザの数を receiver_count で数えるため）
@@ -353,7 +356,10 @@ async fn main() {
     {
         let state_server = Arc::clone(&state);
         tokio::spawn(async move {
-            server::start_server(&host, port, state_server).await;
+            if let Err(e) = server::start_server(&host, port, &lan_addresses, state_server).await {
+                eprintln!("{}", e);
+                std::process::exit(1);
+            }
         });
     }
 
