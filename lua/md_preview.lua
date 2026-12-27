@@ -772,7 +772,8 @@ function M.start()
     end,
   })
   vim.defer_fn(function()
-    send_update(buf)
+    -- この間に別の文書へ移っていたら、今の文書を送る（buf を送ると表示が元の文書に戻る）
+    if state.buf_id ~= nil then send_update(state.buf_id) end
   end, 500)
 
   -- エンジンパスをバイナリに送る（500ms 後、バイナリ起動完了後）
