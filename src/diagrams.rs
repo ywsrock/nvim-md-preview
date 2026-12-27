@@ -655,14 +655,17 @@ mod tests {
     /// go というファイルができるまで待ってから描く plantuml の代役
     #[cfg(unix)]
     fn slow_plantuml(name: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("mdp-test-{}-{}", name, std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("plantuml");
         let script = "#!/bin/sh\ncat > /dev/null\ntouch \"$(dirname \"$0\")/started\"\n\
                       while [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho '<svg></svg>'\n";
-        std::fs::write(&file, script).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // 別のプロセスに書かせる。ここで書くと、並行するテストが起動したプロセスに書き込み中のファイルが
+        //   引き継がれ、Linux では実行が「Text file busy」で失敗することがある
+        let written = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", script]).arg(&file)
+            .status().unwrap();
+        assert!(written.success());
         file
     }
 
