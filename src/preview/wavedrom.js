@@ -2,7 +2,7 @@
 
 // ライブラリは最初に使うときだけ読み込む（図のない文書の表示を重くしない）
 let libs = null;
-function loadScript(src) {
+export function loadScript(src) {
   return new Promise((resolve, reject) => {
     const s = document.createElement('script');
     s.src = src;
@@ -25,7 +25,11 @@ export function wavedromUri(source) {
     throw new Error('WaveDrom needs a "signal", "assign" or "reg" array');
   }
   const { renderAny, waveSkin, onml } = window.wavedrom;
-  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(onml.stringify(renderAny(0, data, waveSkin)));
+  return svgUri(onml.stringify(renderAny(0, data, waveSkin)));
+}
+
+export function svgUri(svg) {
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 
 // 画像として読み込む。SVG の中の CSS（text{...} など）と id がページや他の図に影響しない

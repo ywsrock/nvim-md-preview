@@ -186,7 +186,8 @@ Call `require("md_preview").setup(opts)`. All keys are optional; defaults:
         `""`. A PlantUML server URL, for example
         `"https://www.plantuml.com/plantuml"`. When set, the browser loads
         the diagrams from this server instead of running `plantuml`, so the
-        diagram sources are sent to it. Empty never uses a server.
+        diagram sources are sent to it. Exports use it too, even when no
+        preview is open. Empty never uses a server.
 
     binary                                              *md-preview-binary*
         Path to the preview binary. Defaults to the downloaded copy.
@@ -226,10 +227,12 @@ it again to print.
 PDF uses Typst, DOCX / HTML / EPUB use pandoc. Both are downloaded by
 |:MdPreviewInstall| unless they are already on PATH. Options under `export`:
 
-WaveDrom diagrams are put into DOCX, HTML, EPUB and Typst PDFs as images.
-They are drawn by the open preview, or in the background by Chrome, Edge,
-Brave or Chromium when no preview is open. Without either, they are exported
-as code.
+Mermaid, PlantUML and WaveDrom diagrams are put into DOCX, HTML, EPUB and
+Typst PDFs as images, always in light colors. They are drawn by the open
+preview, or in the background by Chrome, Edge, Brave or Chromium when no
+preview is open. Without either, they are exported as code. PlantUML
+diagrams also need `plantuml` or `plantuml_server`, as in the preview; a
+server must allow other sites to read its images (CORS).
 
     formats         `{ "pdf", "slides", "docx", "html", "epub", "markdown" }`. Formats
                     offered in the preview's Export menu and in
@@ -238,8 +241,7 @@ as code.
     pdf_engine      `"browser"`. Print the preview with Chrome, Edge, Brave or
                     Chromium, so the PDF looks like the preview. Without
                     one of them, Typst is used. `"typst"` always uses Typst
-                    (supports `template`; Mermaid, PlantUML, math and callouts
-                    are not rendered).
+                    (supports `template`; math and callouts are not rendered).
     browser_path    `""`. Browser for PDFs. Empty looks for Chrome, Edge,
                     Brave and Chromium in their usual places and on PATH.
     docx_engine     `"pandoc"`. Any other value skips downloading pandoc.

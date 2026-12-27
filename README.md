@@ -175,10 +175,10 @@ Open the table of contents with `t` and search with `/` or Ctrl+F. The current s
 
 `:MdPreviewExport pdf` writes a PDF next to your file that looks exactly like the preview: diagrams, math, callouts and highlighted code included. It prints the preview with the Chrome, Edge, Brave or Chromium already on your machine, in the background, with paper size, margins, font, a table of contents and numbered headings from your settings. DOCX, HTML and EPUB go through pandoc. Unsaved edits are included.
 
-WaveDrom diagrams are put into DOCX, HTML, EPUB and Typst PDFs as images. They are drawn by the open preview, or in the background by Chrome, Edge, Brave or Chromium when no preview is open. Without either, they are exported as code. Mermaid and PlantUML diagrams are exported as code in these formats.
+Mermaid, PlantUML and WaveDrom diagrams are put into DOCX, HTML, EPUB and Typst PDFs as images, always in light colors. They are drawn by the open preview, or in the background by Chrome, Edge, Brave or Chromium when no preview is open. Without either, they are exported as code. PlantUML diagrams also need `plantuml` or `plantuml_server`, as in the preview; a server must allow other sites to read its images (CORS), as plantuml.com does.
 
 > [!NOTE]
-> Without one of those browsers, PDFs are made with Typst instead (`:checkhealth md_preview` tells you which one is used). Typst output supports custom templates, but does not render Mermaid or PlantUML diagrams, math or callouts.
+> Without one of those browsers, PDFs are made with Typst instead (`:checkhealth md_preview` tells you which one is used). Typst output supports custom templates, but does not render math or callouts.
 
 ## Recipes
 
@@ -354,14 +354,14 @@ require("md_preview").setup({
 | Option | Default | Description |
 |---|---|---|
 | `plantuml_path` | `""` | The `plantuml` command or a `plantuml.jar` (run with `java -jar`) used for ` ```plantuml ` and ` ```puml ` blocks. Empty uses `plantuml` on `PATH`. Without it, the blocks are shown as code. |
-| `plantuml_server` | `""` | A PlantUML server URL, for example `"https://www.plantuml.com/plantuml"`. When set, the browser loads the diagrams from this server instead of running `plantuml`, so the diagram sources leave your machine. Empty never uses a server. |
+| `plantuml_server` | `""` | A PlantUML server URL, for example `"https://www.plantuml.com/plantuml"`. When set, the browser loads the diagrams from this server instead of running `plantuml`, so the diagram sources leave your machine. Exports use it too, even when no preview is open. Empty never uses a server. |
 
 ### Export (`export = { ... }`)
 
 | Option | Default | Description |
 |---|---|---|
 | `formats` | `{ "pdf", "slides", "docx", "html", "epub", "markdown" }` | Formats offered in the preview's Export menu and in `:MdPreviewExport` completion. `{}` hides the Export button. |
-| `pdf_engine` | `"browser"` | How PDFs are made. `"browser"` prints the preview with Chrome, Edge, Brave or Chromium, so the PDF looks like the preview; without one of them, Typst is used. `"typst"` always uses Typst (supports `template`, but not Mermaid, PlantUML, math or callouts). |
+| `pdf_engine` | `"browser"` | How PDFs are made. `"browser"` prints the preview with Chrome, Edge, Brave or Chromium, so the PDF looks like the preview; without one of them, Typst is used. `"typst"` always uses Typst (supports `template`, but not math or callouts). |
 | `browser_path` | `""` | Browser used for PDFs. Empty looks for Chrome, Edge, Brave and Chromium in their usual places and on your `PATH`. |
 | `docx_engine` | `"pandoc"` | `"pandoc"` makes `:MdPreviewInstall` download pandoc for DOCX, HTML and EPUB, unless pandoc is already on your `PATH` or set in `pandoc_path`. Any other value skips it. |
 | `pandoc_path` | `""` | Path to pandoc. Empty uses the downloaded copy, then `pandoc` on your `PATH`. |
@@ -506,6 +506,8 @@ The Lua side sends the buffer (debounced) and the cursor line. The binary conver
 ## Security
 
 The server binds to `127.0.0.1` unless you set `host`. It rejects requests whose `Host` is not a loopback name (DNS rebinding) and any cross-origin request or WebSocket, so other websites open in your browser cannot read your files or control Neovim. `/assets` only serves files inside the document's directory. In LAN mode every request needs the session token.
+
+PlantUML diagrams are drawn by your own `plantuml`, which by default can include local files (`!include`). Before previewing or exporting documents you do not trust, set the environment variable `PLANTUML_SECURITY_PROFILE=SANDBOX` for Neovim to block that.
 
 Versions up to v0.1.0 allowed other websites to read local files while a preview was running. Update with `:MdPreviewInstall`.
 

@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
-use tokio::{io::AsyncWriteExt, process::Command, sync::Mutex};
+use tokio::{io::AsyncWriteExt, process::Command, sync::Mutex, time::Instant};
 use crate::state::AppState;
 
 /// 1 つの図の描画にかける時間の上限
@@ -16,10 +16,28 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// キャッシュする図の数の上限（超えたら空にする）
 const CACHE_MAX: usize = 200;
 
+/// plantuml が描いた図
+#[derive(Clone)]
+pub(crate) struct Rendered {
+    pub svg: String,
+    /// 図ではなく、エラーの内容を描いたものなら、その原因
+    pub error: Option<ErrorPicture>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ErrorPicture {
+    /// 文法の誤りなど、ソースの問題
+    Source,
+    /// Graphviz（dot）が無い、または動かない
+    Graphviz,
+    /// plantuml の中での失敗
+    Crash,
+}
+
 /// 描画結果のキャッシュ（ソース → SVG）と、同時に動かす plantuml を 1 つに絞るためのロック
 #[derive(Default)]
 pub struct PlantumlCache {
-    svgs: Mutex<HashMap<String, String>>,
+    svgs: Mutex<HashMap<String, Rendered>>,
 }
 
 /// POST /plantuml — 本文は図のソース
@@ -34,8 +52,8 @@ pub(crate) async fn plantuml_handler(State(state): State<Arc<AppState>>, body: S
             None => serde_json::json!({
                 "error": "PlantUML is not installed. Install it, or set plantuml_server in setup()."
             }),
-            Some(path) => match render_local(&state, &path, &body).await {
-                Ok(svg) => serde_json::json!({ "svg": svg }),
+            Some(path) => match render_local(&state, &path, &body, None).await {
+                Ok(r) => serde_json::json!({ "svg": r.svg }),
                 Err(e) => serde_json::json!({ "error": e }),
             },
         }
@@ -53,22 +71,34 @@ fn wrap_source(source: &str) -> String {
 }
 
 /// ローカルの plantuml で SVG を作る（同じソースはキャッシュから返す）
-async fn render_local(state: &AppState, path: &Path, source: &str) -> Result<String, String> {
+/// deadline: これを過ぎたら、新しく plantuml を動かさない（出力のとき）
+pub(crate) async fn render_local(state: &AppState, path: &Path, source: &str, deadline: Option<Instant>) -> Result<Rendered, String> {
     let source = wrap_source(source);
     // ロックを持ったまま描画して、plantuml（JVM）を同時に何個も起動しないようにする
-    let mut cache = state.plantuml_cache.svgs.lock().await;
-    if let Some(svg) = cache.get(&source) {
-        return Ok(svg.clone());
+    let lock = state.plantuml_cache.svgs.lock();
+    let too_late = || "plantuml was not started in time".to_string();
+    let mut cache = match deadline {
+        Some(at) => tokio::time::timeout_at(at, lock).await.map_err(|_| too_late())?,
+        None => lock.await,
+    };
+    if let Some(rendered) = cache.get(&source) {
+        // 出力のときは、Graphviz を入れた後かもしれないので描き直す
+        if deadline.is_none() || !matches!(rendered.error, Some(ErrorPicture::Graphviz | ErrorPicture::Crash)) {
+            return Ok(rendered.clone());
+        }
     }
-    let svg = run_plantuml(path, &source).await?;
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Err(too_late());
+    }
+    let rendered = run_plantuml(path, &source).await?;
     if cache.len() >= CACHE_MAX {
         cache.clear();
     }
-    cache.insert(source, svg.clone());
-    Ok(svg)
+    cache.insert(source, rendered.clone());
+    Ok(rendered)
 }
 
-async fn run_plantuml(path: &Path, source: &str) -> Result<String, String> {
+async fn run_plantuml(path: &Path, source: &str) -> Result<Rendered, String> {
     let is_jar = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"));
     let mut cmd = if is_jar {
         let mut c = Command::new("java");
@@ -98,13 +128,40 @@ async fn run_plantuml(path: &Path, source: &str) -> Result<String, String> {
     // 文法エラーのときも plantuml はエラーの内容を描いた SVG を返す（終了コードは 0 以外）
     let stdout = String::from_utf8_lossy(&out.stdout);
     match stdout.find("<svg") {
-        Some(start) => Ok(stdout[start..].trim_end().to_string()),
+        Some(start) => {
+            let svg = stdout[start..].trim_end().to_string();
+            let error = error_panel(&svg).or((!out.status.success()).then_some(ErrorPicture::Source));
+            Ok(Rendered { svg, error })
+        }
         None => {
             let err = String::from_utf8_lossy(&out.stderr);
             let line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("no output");
             Err(format!("plantuml failed: {}", line.trim()))
         }
     }
+}
+
+/// Graphviz が無いときや plantuml の中で失敗したときの、内容を描いた図か（終了コードは 0 のことがある）
+/// 同じ言葉を使った普通の図と間違えないように、最初の行と、決まった行の両方を見る
+fn error_panel(svg: &str) -> Option<ErrorPicture> {
+    let mut lines = svg.split("<text").skip(1).filter_map(|t| {
+        let t = &t[t.find('>')? + 1..];
+        Some(t[..t.find('<')?].replace("&#160;", " ").replace('\u{a0}', " "))
+    });
+    let first = lines.next()?;
+    if first.starts_with("Dot Executable:") {
+        return lines.any(|l| l.starts_with("Cannot find Graphviz")).then_some(ErrorPicture::Graphviz);
+    }
+    // plantuml の綴りのまま（occured）。直されても合うように、手前までで比べる
+    if !first.starts_with("An error has occur") {
+        return None;
+    }
+    let rest: Vec<String> = lines.collect();
+    if !rest.iter().any(|l| l.starts_with("Diagram size:")) {
+        return None;
+    }
+    let graphviz = rest.iter().any(|l| l.contains("dot/GraphViz"));
+    Some(if graphviz { ErrorPicture::Graphviz } else { ErrorPicture::Crash })
 }
 
 /// PlantUML サーバーの SVG の URL（{server}/svg/{圧縮して符号化したソース}）
@@ -143,6 +200,22 @@ mod tests {
         // 末尾の詰め物（0）は deflate の終端より後ろなので無視される
         let raw = miniz_oxide::inflate::decompress_to_vec(&bytes).unwrap();
         String::from_utf8(raw).unwrap()
+    }
+
+    #[test]
+    fn tells_error_panels_from_diagrams() {
+        let svg = |lines: &[&str]| lines.iter().map(|l| format!("<text x=\"1\">{}</text>", l)).collect::<String>();
+        let panel = |lines: &[&str]| error_panel(&svg(lines));
+        // 実際の plantuml の出力から
+        for state in ["Dot executable does not exist", "No dot executable found", "Dot executable should be an executable, not a directory"] {
+            assert_eq!(panel(&["Dot Executable: /usr/bin/dot", state, "Cannot find Graphviz. You should try"]), Some(ErrorPicture::Graphviz));
+        }
+        assert_eq!(panel(&["An error has occured!", "&#160;", "Diagram size: 4 lines / 34 characters.", "For some reason, dot/GraphViz has crashed."]), Some(ErrorPicture::Graphviz));
+        assert_eq!(panel(&["An&#160;error&#160;has&#160;occured : java.lang.X", "Diagram size: 4 lines / 34 characters."]), Some(ErrorPicture::Crash));
+        // 同じ言葉を使った普通の図
+        assert_eq!(panel(&["A", "B", "Dot executable does not exist", "Cannot find Graphviz. You should try"]), None);
+        assert_eq!(panel(&["An error has occured", "Client", "dot/GraphViz"]), None);
+        assert_eq!(panel(&[]), None);
     }
 
     #[test]
