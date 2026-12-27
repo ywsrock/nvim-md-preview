@@ -10,6 +10,8 @@ const FETCH_TIMEOUT = 8000;
 
 // ソースの誤り。別の方法で描き直しても直らない
 class InvalidSource extends Error {}
+// 図の中の画像が外にある。SVG を画像として読むと外の画像は読まれず、そこが空白になる
+class ExternalImage extends Error {}
 const checkSource = async f => { try { return await f(); } catch (e) { throw new InvalidSource(e?.message); } };
 
 async function toPng(uri) {
@@ -43,7 +45,10 @@ async function mermaidPng(source) {
   const render = async () => toPng(mermaidUri((await mermaid.render('mmd-' + ++mermaidCount, source)).svg));
   try {
     return await render();
-  } catch (_) {
+  } catch (e) {
+    if (e instanceof ExternalImage) throw e;
+    // 画像を読めないと、Mermaid は描くのをやめる
+    if (/\bimg:\s*["']?(?!data:)[^"'\s]/.test(source)) throw new ExternalImage();
     // 文字に HTML（foreignObject）を使う図を PNG にできないブラウザがある。文字も SVG だけで描き直す
     //   （はじめからこうしないのは、マインドマップの文字がずれ、図の中の数式が出ないため）
     mermaid.initialize({
@@ -58,6 +63,10 @@ async function mermaidPng(source) {
 // Mermaid の SVG は幅が 100% で、中に <br> のような XML でない書き方もあるので、画像にできる形に直す
 function mermaidUri(svg) {
   const el = new DOMParser().parseFromString(svg, 'text/html').querySelector('svg');
+  for (const img of el.querySelectorAll('image, img')) {
+    const url = img.getAttribute('href') ?? img.getAttribute('xlink:href') ?? img.getAttribute('src') ?? '';
+    if (url && !/^data:/i.test(url)) throw new ExternalImage();
+  }
   const { width, height } = el.viewBox.baseVal;
   el.setAttribute('width', width);
   el.setAttribute('height', height);
@@ -89,12 +98,13 @@ const DRAW = {
   svg_url: async (_, fetched) => toPng(svgUri(await fetched)),
 };
 
-// 結果: { png, width } | { invalid: true }（ソースの誤り）| {}（描けなかった。サーバーは別の方法を試す）
+// 結果: { png, width } | { invalid: true }（ソースの誤り）| { external: true }（外の画像を使う図）| {}（描けなかった。サーバーは別の方法を試す）
 async function draw({ kind, source }, fetched) {
   try {
     return await DRAW[kind](source, fetched);
   } catch (e) {
-    return e instanceof InvalidSource ? { invalid: true } : {};
+    if (e instanceof InvalidSource) return { invalid: true };
+    return e instanceof ExternalImage ? { external: true } : {};
   }
 }
 

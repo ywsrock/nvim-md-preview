@@ -285,6 +285,7 @@ function plantumlStub() {
     "#!/bin/sh",
     `echo run >> "${tools}/plantuml-runs"`,
     "src=$(tr '\\n' ' ')",
+    'case "$src" in *nodot*) printf "<svg xmlns=\\"http://www.w3.org/2000/svg\\"><text>Dot Executable: null</text><text>No dot executable found</text><text>Cannot find Graphviz. You should try</text></svg>"; exit 0;; esac',
     `printf '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="40"><text x="10" y="25">%s</text></svg>' "$src"`,
     'case "$src" in *broken*) exit 200;; esac',
     "",
@@ -336,6 +337,29 @@ test("exports broken Mermaid and PlantUML as code", async ({ page }) => {
   expect(recorded("input.md")).toContain(code("plantuml", "broken"));
   expect(messages(p).match(/exported as code/g)).toHaveLength(1);
   expect(messages(p)).toContain("2 diagrams were exported as code. Check the source");
+});
+
+test("tells when Graphviz is missing, and tries again on the next export", async ({ page }) => {
+  const p = await withTab(page, `# T\n\n${code("puml", "nodot")}\n`, {}, { plantuml_path: plantumlStub() });
+  await exportAs(p, "docx");
+  expect(alts()).toEqual([]);
+  expect(messages(p)).toContain("1 PlantUML diagram was exported as code. PlantUML needs Graphviz");
+  const runs = () => fs.readFileSync(path.join(tools, "plantuml-runs"), "utf8").match(/run/g).length;
+  const before = runs();
+  await exportAs(p, "epub");
+  expect(runs()).toBe(before + 1);
+});
+
+test("exports Mermaid with external images as code", async ({ page }) => {
+  const gif = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=";
+  const node = (img) => `flowchart LR\n  A@{ img: "${img}", label: "x", w: 60, h: 60 } --> B`;
+  await page.route("https://example.invalid/ok.gif", (route) => route.fulfill({ contentType: "image/gif", body: Buffer.from(gif.split(",")[1], "base64") }));
+  const p = await withTab(page, ["# T", code("mermaid", node("https://example.invalid/ok.gif")), code("mermaid", node("https://example.invalid/missing.gif")),
+    code("mermaid", "flowchart LR\n  A[\"<img src='https://example.invalid/ok.gif' width='40' />\"] --> B"), code("mermaid", node(gif)), ""].join("\n\n"));
+  await exportAs(p, "docx");
+  expect(alts()).toEqual(["Mermaid"]);
+  expect(recorded("input.md").match(/example\.invalid/g)).toHaveLength(3);
+  expect(messages(p)).toContain("3 Mermaid diagrams were exported as code. Diagrams that load images");
 });
 
 test("draws Mermaid without HTML labels where the browser cannot make a PNG of them", async ({ page }) => {

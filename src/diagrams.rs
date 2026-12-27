@@ -14,9 +14,9 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, ops::Range, path::Path, sync::{Arc, Mutex}, time::{Duration, Instant}};
-use tokio::sync::oneshot;
-use crate::{markdown, plantuml};
+use std::{collections::HashMap, ops::Range, path::Path, sync::{Arc, Mutex}, time::Duration};
+use tokio::{sync::oneshot, time::Instant};
+use crate::{markdown, plantuml::{self, ErrorPicture}};
 use crate::state::AppState;
 
 /// 1 つの方法（タブ / ブラウザ）で描くのを待つ時間の上限。Mermaid は描くのに時間がかかるので、数に応じて延ばす
@@ -81,6 +81,10 @@ enum Drawn {
     Image(Image),
     /// ソースの誤り。別の方法で描き直しても直らない
     Invalid,
+    /// PlantUML が使う Graphviz が無い、または動かない
+    NoGraphviz,
+    /// 図の中の画像が外にあり、PNG に入れられない
+    ExternalImage,
     /// 描く側の都合で失敗した。別の方法なら描けるかもしれない
     Failed,
 }
@@ -165,7 +169,7 @@ pub(crate) async fn diagrams_page(Query(params): Query<JobParams>, State(state):
     )).into_response()
 }
 
-/// ページが送ってくる 1 つの図の結果: {"png": base64, "width": px} | {"invalid": true} | {}
+/// ページが送ってくる 1 つの図の結果: {"png": base64, "width": px} | {"invalid": true} | {"external": true} | {}
 #[derive(Deserialize)]
 struct Posted {
     png: Option<String>,
@@ -173,12 +177,17 @@ struct Posted {
     width: u32,
     #[serde(default)]
     invalid: bool,
+    #[serde(default)]
+    external: bool,
 }
 
 impl From<Posted> for Drawn {
     fn from(p: Posted) -> Self {
         if p.invalid {
             return Drawn::Invalid;
+        }
+        if p.external {
+            return Drawn::ExternalImage;
         }
         p.png
             .and_then(|b64| STANDARD.decode(b64).ok())
@@ -255,13 +264,16 @@ fn crc32(data: &[u8]) -> u32 {
 
 // ── 描画 ──────────────────────────────────────────────────────
 
+/// 描くように頼めるタブの数。LAN モードでは、ほかの端末のタブにも届いてしまうので、タブには頼まない
+fn open_tabs(state: &AppState) -> usize {
+    if state.access.lan { 0 } else { state.tx.receiver_count() }
+}
+
 /// 図を描く。開いているタブ → 画面なしのブラウザ の順に試す
 async fn draw(state: &AppState, work: &Path, blocks: &[Block]) -> Vec<Drawn> {
     let mut results = vec![Drawn::Failed; blocks.len()];
-    // LAN モードでは、ほかの端末のタブにも届いてしまうので、タブには頼まない
-    let tabs = if state.access.lan { 0 } else { state.tx.receiver_count() };
     let browser = state.browser_path.read().await.clone();
-    if tabs == 0 && browser.is_none() {
+    if open_tabs(state) == 0 && browser.is_none() {
         return results; // 描く方法が無いので、plantuml も動かさない
     }
 
@@ -278,7 +290,7 @@ async fn draw(state: &AppState, work: &Path, blocks: &[Block]) -> Vec<Drawn> {
         }
     }
     if !sources.is_empty() {
-        for (i, drawn) in indexes.into_iter().zip(draw_sources(state, work, sources, tabs, browser.as_deref()).await) {
+        for (i, drawn) in indexes.into_iter().zip(draw_sources(state, work, sources, browser.as_deref()).await) {
             results[i] = drawn;
         }
     }
@@ -289,7 +301,7 @@ async fn draw(state: &AppState, work: &Path, blocks: &[Block]) -> Vec<Drawn> {
 async fn prepare(state: &AppState, blocks: &[Block]) -> Vec<Result<Source, Drawn>> {
     let server = state.plantuml_server.read().await.clone();
     let path = state.plantuml_path.read().await.clone();
-    let start = Instant::now();
+    let deadline = Instant::now() + PLANTUML_BUDGET;
     let mut prepared = Vec::with_capacity(blocks.len());
     for block in blocks {
         let source = block.source.clone();
@@ -298,21 +310,27 @@ async fn prepare(state: &AppState, blocks: &[Block]) -> Vec<Result<Source, Drawn
             (Kind::Mermaid, _) => Ok(Source::Mermaid(source)),
             (Kind::WaveDrom, _) => Ok(Source::Wavedrom(source)),
             (Kind::PlantUml, _) if !server.is_empty() => Ok(Source::SvgUrl(plantuml::server_url(&server, &source))),
-            (Kind::PlantUml, Some(path)) if start.elapsed() < PLANTUML_BUDGET => {
-                match plantuml::render_local(state, path, &source).await {
-                    Ok(r) if r.is_error => Err(Drawn::Invalid),
-                    Ok(r) => Ok(Source::Svg(r.svg)),
+            (Kind::PlantUml, Some(path)) => {
+                match plantuml::render_local(state, path, &source, Some(deadline)).await {
+                    Ok(r) => match r.error {
+                        None => Ok(Source::Svg(r.svg)),
+                        Some(ErrorPicture::Source) => Err(Drawn::Invalid),
+                        Some(ErrorPicture::Graphviz) => Err(Drawn::NoGraphviz),
+                        Some(ErrorPicture::Crash) => Err(Drawn::Failed),
+                    },
                     Err(_) => Err(Drawn::Failed),
                 }
             }
-            (Kind::PlantUml, _) => Err(Drawn::Failed),
+            (Kind::PlantUml, None) => Err(Drawn::Failed),
         });
     }
     prepared
 }
 
-async fn draw_sources(state: &AppState, work: &Path, sources: Vec<Source>, tabs: usize, browser: Option<&Path>) -> Vec<Drawn> {
+async fn draw_sources(state: &AppState, work: &Path, sources: Vec<Source>, browser: Option<&Path>) -> Vec<Drawn> {
     let mut results = vec![Drawn::Failed; sources.len()];
+    // plantuml を待つ間にタブが開いたり閉じたりするので、頼む直前に数える
+    let tabs = open_tabs(state);
     if tabs > 0 {
         if let Some((ticket, mut rx)) = state.diagram_jobs.add(sources.clone(), tabs) {
             let message = serde_json::json!({
@@ -417,17 +435,17 @@ pub(crate) async fn embed(state: &AppState, work: &Path, content: &str, target: 
     let drawn = draw(state, work, &blocks).await;
 
     let mut images = Vec::new();
-    // 画像にできなかった図の (種類, ソースの誤りか)
+    // 画像にできなかった図の種類と理由
     let mut missing = Vec::new();
     for (i, (block, drawn)) in blocks.iter().zip(&drawn).enumerate() {
         let Drawn::Image(image) = drawn else {
-            missing.push((block.kind, *drawn == Drawn::Invalid));
+            missing.push((block.kind, drawn.clone()));
             continue;
         };
         let name = format!("nvim-md-preview-diagram-{}.png", i + 1);
         let file = work.join(&name);
         if target != Target::PandocInline && tokio::fs::write(&file, &image.png).await.is_err() {
-            missing.push((block.kind, false));
+            missing.push((block.kind, Drawn::Failed));
             continue;
         }
         images.push((block.range.clone(), image_markdown(image, block.kind, &name, &file, &target)));
@@ -442,22 +460,27 @@ pub(crate) async fn embed(state: &AppState, work: &Path, content: &str, target: 
     if images.is_empty() { None } else { Some(replace_blocks(content, &images)) }
 }
 
-/// missing: 描けなかった図の (種類, ソースの誤りか)
-fn missing_message(missing: &[(Kind, bool)]) -> String {
+fn missing_message(missing: &[(Kind, Drawn)]) -> String {
     let kind = missing[0].0;
     let name = if missing.iter().all(|m| m.0 == kind) { format!("{} ", kind.name()) } else { String::new() };
     let what = match missing.len() {
         1 => format!("1 {}diagram was", name),
         n => format!("{} {}diagrams were", n, name),
     };
-    let mut failed = missing.iter().filter(|m| !m.1).peekable();
-    let hint = if failed.peek().is_none() {
-        "Check the source; the preview shows the error."
-    } else if failed.all(|m| m.0 == Kind::PlantUml) {
-        "Check PlantUML with :checkhealth md_preview, or open the preview to see the error."
-    } else {
-        "Open the preview, or install Chrome, Edge, Brave or Chromium to draw diagrams."
-    };
+    // 原因ごとに、直し方を 1 つずつ書く
+    let mut hints: Vec<&str> = Vec::new();
+    let no_browser = missing.iter().any(|(k, d)| *d == Drawn::Failed && *k != Kind::PlantUml);
+    for (kind, drawn) in missing {
+        let hint = match drawn {
+            Drawn::Invalid => "Check the source; the preview shows the error.",
+            Drawn::NoGraphviz => "PlantUML needs Graphviz for this kind of diagram; check that `dot` works.",
+            Drawn::ExternalImage => "Diagrams that load images from files or URLs cannot be exported.",
+            _ if no_browser || *kind != Kind::PlantUml => "Open the preview, or install Chrome, Edge, Brave or Chromium to draw diagrams.",
+            _ => "Check PlantUML with :checkhealth md_preview, or open the preview to see the error.",
+        };
+        if !hints.contains(&hint) { hints.push(hint); }
+    }
+    let hint = hints.join(" ");
     format!("[md-preview] {} exported as code. {}", what, hint)
 }
 
@@ -602,15 +625,18 @@ mod tests {
 
     #[test]
     fn message_names_the_kind_and_the_cause() {
-        use Kind::*;
-        let has = |missing: &[(Kind, bool)], parts: &[&str]| {
+        use {Drawn::*, Kind::*};
+        let has = |missing: &[(Kind, Drawn)], parts: &[&str]| {
             let m = missing_message(missing);
             assert!(parts.iter().all(|p| m.contains(p)), "{}", m);
         };
-        has(&[(Mermaid, true)], &["1 Mermaid diagram was", "Check the source"]);
-        has(&[(Mermaid, false), (WaveDrom, false)], &["2 diagrams were", "install Chrome"]);
-        has(&[(PlantUml, false), (Mermaid, true)], &["2 diagrams were", ":checkhealth"]);
-        has(&[(PlantUml, false), (Mermaid, false)], &["install Chrome"]);
+        has(&[(Mermaid, Invalid)], &["1 Mermaid diagram was", "Check the source"]);
+        has(&[(Mermaid, Failed), (WaveDrom, Failed)], &["2 diagrams were", "install Chrome"]);
+        has(&[(PlantUml, Failed), (Mermaid, Invalid)], &["2 diagrams were", ":checkhealth", "Check the source"]);
+        has(&[(PlantUml, Failed), (Mermaid, Failed)], &["install Chrome"]);
+        has(&[(PlantUml, NoGraphviz)], &["1 PlantUML diagram was", "Graphviz"]);
+        has(&[(Mermaid, ExternalImage)], &["load images"]);
+        assert!(!missing_message(&[(PlantUml, NoGraphviz)]).contains("Check the source"));
     }
 
     #[tokio::test]
@@ -624,6 +650,75 @@ mod tests {
         *state.plantuml_server.write().await = "http://localhost:9/plantuml/".into();
         let url = plantuml::server_url("http://localhost:9/plantuml/", "A -> B\n");
         assert_eq!(prepare(&state, &blocks).await[0], Ok(Source::SvgUrl(url)));
+    }
+
+    /// go というファイルができるまで待ってから描く plantuml の代役
+    #[cfg(unix)]
+    fn slow_plantuml(name: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mdp-test-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plantuml");
+        let script = "#!/bin/sh\ncat > /dev/null\ntouch \"$(dirname \"$0\")/started\"\n\
+                      while [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho '<svg></svg>'\n";
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+
+    #[cfg(unix)]
+    async fn wait_for(file: &Path) {
+        for _ in 0..500 {
+            if file.exists() { return; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} was not made", file.display());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn counts_tabs_after_plantuml_has_finished() {
+        let (state, _rx) = state(false);
+        let plantuml = slow_plantuml("tabs");
+        let dir = plantuml.parent().unwrap().to_path_buf();
+        *state.plantuml_path.write().await = Some(plantuml);
+        let _first = state.tx.subscribe();
+        let task = tokio::spawn({
+            let (state, dir) = (state.clone(), dir.clone());
+            async move { draw(&state, &dir, &find_blocks("```puml\nA -> B\n```\n")).await }
+        });
+        wait_for(&dir.join("started")).await;
+        let mut second = state.tx.subscribe();
+        std::fs::write(dir.join("go"), "").unwrap();
+        second.recv().await.unwrap();
+        assert_eq!(state.diagram_jobs.lock().values().next().unwrap().waiting, 2);
+        assert_eq!(task.await.unwrap(), [Drawn::Failed]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn does_not_start_plantuml_after_the_deadline() {
+        let (state, _rx) = state(false);
+        let path = slow_plantuml("deadline");
+        let dir = path.parent().unwrap().to_path_buf();
+        // プレビューが plantuml を動かしている間は、期限まで待ってあきらめる
+        let preview = tokio::spawn({
+            let (state, path) = (state.clone(), path.clone());
+            async move { plantuml::render_local(&state, &path, "a", None).await.is_ok() }
+        });
+        wait_for(&dir.join("started")).await;
+        let soon = Some(Instant::now() + Duration::from_millis(50));
+        assert!(plantuml::render_local(&state, &path, "b", soon).await.is_err());
+        std::fs::write(dir.join("go"), "").unwrap();
+        assert!(preview.await.unwrap());
+        // 期限の後でも、描いてあるものは使う。新しくは動かさない
+        std::fs::remove_file(dir.join("started")).unwrap();
+        let now = Some(Instant::now());
+        assert!(plantuml::render_local(&state, &path, "a", now).await.is_ok());
+        assert!(plantuml::render_local(&state, &path, "b", now).await.is_err());
+        assert!(!dir.join("started").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

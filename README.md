@@ -507,6 +507,8 @@ The Lua side sends the buffer (debounced) and the cursor line. The binary conver
 
 The server binds to `127.0.0.1` unless you set `host`. It rejects requests whose `Host` is not a loopback name (DNS rebinding) and any cross-origin request or WebSocket, so other websites open in your browser cannot read your files or control Neovim. `/assets` only serves files inside the document's directory. In LAN mode every request needs the session token.
 
+PlantUML diagrams are drawn by your own `plantuml`, which by default can include local files (`!include`). Before previewing or exporting documents you do not trust, set the environment variable `PLANTUML_SECURITY_PROFILE=SANDBOX` for Neovim to block that.
+
 Versions up to v0.1.0 allowed other websites to read local files while a preview was running. Update with `:MdPreviewInstall`.
 
 ## Contributing
